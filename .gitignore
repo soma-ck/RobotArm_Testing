@@ -1,0 +1,123 @@
+# Robot Arm Test Automation - .gitignore
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+MANIFEST
+
+# Virtual Environments
+.env
+.venv
+env/
+venv/
+ENV/
+env.bak/
+venv.bak/
+
+# PyInstaller
+*.manifest
+*.spec
+
+# Testing
+.tox/
+.coverage
+.coverage.*
+.cache
+nosetests.xml
+coverage.xml
+*.cover
+.hypothesis/
+.pytest_cache/
+
+# ESP-IDF Build Files
+esp32_controller/build/
+esp32_controller/sdkconfig
+esp32_controller/sdkconfig.old
+esp32_controller/.config
+
+# ESP-IDF Dependencies
+esp32_controller/dependencies.lock
+esp32_controller/managed_components/
+
+# Test Data and Logs
+test_results/
+test_results_*/
+*.log
+*.csv
+current_log.csv
+safety_test.log
+test_automation.log
+
+# Configuration Files (keep templates, ignore personal configs)
+config_personal.yaml
+test_config_personal.yaml
+*_local.yaml
+
+# IDE and Editor Files
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+
+# OS Files
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+
+# Temporary Files
+*.tmp
+*.temp
+*.bak
+*.backup
+
+# Hardware Calibration Data
+calibration_data/
+*.cal
+
+# VISA/PyVISA temporary files
+visa*.log
+
+# Jupyter Notebooks (if any)
+.ipynb_checkpoints
+
+# Documentation builds
+docs/_build/
+docs/build/
+
+# ESP32 Flash Images (optional - uncomment if you don't want to track binaries)
+# *.bin
+# *.elf
+# *.map
+
+# Personal notes and scratch files
+notes.txt
+scratch/
+todo_personal.md
+
+# Serial port locks
+*.lock

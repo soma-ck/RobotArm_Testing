@@ -1,0 +1,36 @@
+test_parameters:
+  angle_start: 0
+  angle_end: 150
+  angle_step: 15
+  trials_per_angle: 3
+  arm_lengths: [100, 150, 200]  # mm
+  gearbox_type: "B"
+  motor_speed: 1000
+  motor_acceleration: 500
+  
+serial_config:
+  esp32_port: "/dev/ttyUSB0"  # Adjust for your system
+  esp32_baudrate: 115200
+  visa_resource: "USB0::0x0957::0x0407::MY44060286::INSTR"  # Adjust for your instrument
+  
+data_collection:
+  current_threshold: 0.5  # A
+  log_interval: 0.2  # seconds
+  max_test_duration: 60  # seconds per test
+  settling_time: 2  # seconds to wait after movement
+  
+output:
+  base_directory: "test_results"
+  csv_headers:
+    - "Timestamp"
+    - "Test_ID"
+    - "Gearbox"
+    - "Arm_Length_mm"
+    - "Max_Speed"
+    - "Max_Acc"
+    - "Target_Angle"
+    - "Current_Angle"
+    - "Current_A"
+    - "Weight_kg"
+    - "Force_N"
+    - "Torque_Nm"
