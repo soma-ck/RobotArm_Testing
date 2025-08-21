@@ -24,6 +24,12 @@ void data_acquisition_task(void *pvParameters) {
     
     ESP_LOGI(TAG, "Load cell initialized and tared");
     
+    // Mark load cell as ready in system state
+    if (xSemaphoreTake(g_state_mutex, pdMS_TO_TICKS(100)) == pdTRUE) {
+        g_system_state.system_ready = true;
+        xSemaphoreGive(g_state_mutex);
+    }
+    
     TickType_t last_reading = xTaskGetTickCount();
     
     while (1) {
@@ -53,6 +59,9 @@ void data_acquisition_task(void *pvParameters) {
                 
                 // Log data occasionally for debugging
                 static int log_counter = 0;
+                static int not_ready_count = 0;
+                not_ready_count = 0;  // Reset not ready counter on successful read
+                
                 if (++log_counter >= 25) {  // Every 5 seconds (25 * 200ms)
                     ESP_LOGI(TAG, "Weight: %.3f kg, Force: %.3f N, Torque: %.3f Nm", 
                             weight_kg, force_n, torque_nm);
@@ -60,7 +69,19 @@ void data_acquisition_task(void *pvParameters) {
                 }
                 
             } else {
-                ESP_LOGW(TAG, "HX711 not ready");
+                static int not_ready_count = 0;
+                static int debug_counter = 0;
+                not_ready_count++;
+                
+                // Log detailed debug info every 50 "not ready" events (10 seconds)
+                if (++debug_counter >= 50) {
+                    int dout_level = gpio_get_level(HX711_DT_PIN);
+                    int sck_level = gpio_get_level(HX711_SCK_PIN);
+                    ESP_LOGW(TAG, "HX711 not ready - DOUT:%d SCK:%d (not_ready_count:%d)", 
+                            dout_level, sck_level, not_ready_count);
+                    ESP_LOGW(TAG, "Check: 1)Load cell connected 2)Power supply 3)Wiring DT=26,SCK=25");
+                    debug_counter = 0;
+                }
             }
             
             last_reading = current_time;

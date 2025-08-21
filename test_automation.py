@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """
-Robot Arm Test Automation System
+Robot Arm Test Automation System (Modernized)
 
 This script automates the testing of robot arm configurations across multiple angles
 with integrated current measurement and torque data collection.
+
+Updated to use robust_serial.py for improved reliability and error handling.
 """
 
-import serial
 import pyvisa
 import time
 import csv
@@ -17,6 +18,10 @@ import yaml
 from datetime import datetime
 from pathlib import Path
 import logging
+from typing import Optional, Dict, Any
+
+# Import our robust serial communication module
+from robust_serial import RobustSerial, SerialMessage, MessageType, CommandResult
 
 class RobotArmTester:
     def __init__(self, config_file="config.yaml"):
@@ -25,7 +30,7 @@ class RobotArmTester:
         self.setup_logging()
         
         # Initialize communication interfaces
-        self.esp32_serial = None
+        self.esp32_comm: Optional[RobustSerial] = None
         self.visa_instrument = None
         
         # Data collection
@@ -37,6 +42,14 @@ class RobotArmTester:
         # Test state
         self.current_trial = 0
         self.current_angle = 0
+        
+        # Statistics tracking
+        self.test_stats = {
+            'tests_completed': 0,
+            'tests_failed': 0,
+            'communication_errors': 0,
+            'retry_count': 0
+        }
         
     def load_config(self, config_file):
         """Load configuration from YAML file"""
@@ -61,47 +74,99 @@ class RobotArmTester:
         self.logger = logging.getLogger(__name__)
         
     def connect_devices(self):
-        """Connect to ESP32 and VISA instrument"""
+        """Connect to ESP32 and VISA instrument using robust communication"""
         try:
-            # Connect to ESP32
+            # Connect to ESP32 using RobustSerial
             self.logger.info(f"Connecting to ESP32 on {self.serial_config['esp32_port']}")
-            self.esp32_serial = serial.Serial(
-                self.serial_config['esp32_port'],
-                self.serial_config['esp32_baudrate'],
-                timeout=5
+            self.esp32_comm = RobustSerial(
+                port=self.serial_config['esp32_port'],
+                baudrate=self.serial_config['esp32_baudrate'],
+                timeout=5.0
             )
-            time.sleep(2)  # Allow ESP32 to initialize
             
-            # Test ESP32 connection
-            if not self.send_esp32_command("STATUS"):
-                raise Exception("Failed to communicate with ESP32")
+            if not self.esp32_comm.connect():
+                raise Exception("Failed to connect to ESP32")
             
-            # Connect to VISA instrument
+            # Set up data callback for ESP32 data streaming
+            self.esp32_comm.set_data_callback(self._handle_esp32_data)
+            
+            # Test ESP32 connection with robust protocol
+            success, response = self.esp32_comm.send_command_simple("STATUS", timeout=5.0)
+            if not success:
+                raise Exception(f"Failed to communicate with ESP32: {response}")
+            
+            self.logger.info(f"ESP32 connection established: {response}")
+            
+            # Connect to VISA instrument (auto-detect like original)
             self.logger.info("Connecting to VISA instrument")
             rm = pyvisa.ResourceManager()
-            visa_resource = self.serial_config.get('visa_resource')
+            instruments = rm.list_resources()
             
-            if visa_resource:
-                self.visa_instrument = rm.open_resource(visa_resource)
-                idn = self.visa_instrument.query("*IDN?")
-                self.logger.info(f"Connected to instrument: {idn.strip()}")
+            if not instruments:
+                self.logger.warning("No VISA instruments found - current measurement disabled")
+                self.visa_instrument = None
             else:
-                # Auto-detect first available instrument
-                instruments = rm.list_resources()
-                if instruments:
-                    self.visa_instrument = rm.open_resource(instruments[0])
-                    idn = self.visa_instrument.query("*IDN?")
-                    self.logger.info(f"Auto-connected to: {idn.strip()}")
-                else:
-                    self.logger.warning("No VISA instruments found - current measurement disabled")
+                visa_address = instruments[0]
+                self.visa_instrument = rm.open_resource(visa_address)
+                idn = self.visa_instrument.query("*IDN?")
+                self.logger.info(f"Connected to: {idn.strip()}")
+                self.logger.info(f"VISA address: {visa_address}")
                     
             return True
             
         except Exception as e:
             self.logger.error(f"Failed to connect devices: {e}")
+            self.test_stats['communication_errors'] += 1
             return False
     
-    def send_esp32_command(self, command, expect_response=True):
+    def send_esp32_command(self, command: str, timeout: float = 3.0) -> tuple[bool, str]:
+        """Send command to ESP32 using robust communication"""
+        if not self.esp32_comm:
+            self.logger.error("ESP32 not connected")
+            return False, "ESP32 not connected"
+        
+        try:
+            result = self.esp32_comm.send_command(command, timeout=timeout, max_retries=3)
+            
+            if result.retry_count > 0:
+                self.test_stats['retry_count'] += result.retry_count
+                self.logger.debug(f"Command '{command}' required {result.retry_count} retries")
+            
+            if result.success:
+                self.logger.debug(f"ESP32 Command: {command} -> Success: {result.response}")
+                return True, result.response
+            else:
+                self.logger.warning(f"ESP32 Command: {command} -> Failed: {result.error}")
+                self.test_stats['communication_errors'] += 1
+                return False, result.error or "Unknown error"
+                
+        except Exception as e:
+            self.logger.error(f"ESP32 communication error: {e}")
+            self.test_stats['communication_errors'] += 1
+            return False, str(e)
+    
+    def _handle_esp32_data(self, message: SerialMessage):
+        """Handle ESP32 data stream messages"""
+        try:
+            # Parse ESP32 data: should be comma-separated values
+            values = message.payload.split(',')
+            if len(values) >= 5:
+                data_point = {
+                    'timestamp': datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3],
+                    'current_angle': float(values[0]),
+                    'target_angle': float(values[1]),
+                    'weight': float(values[2]),
+                    'force': float(values[3]),
+                    'torque': float(values[4])
+                }
+                
+                if self.is_collecting:
+                    self.esp32_data_queue.put(data_point)
+                    
+        except Exception as e:
+            self.logger.error(f"Failed to parse ESP32 data '{message.payload}': {e}")
+    
+    def send_esp32_command_legacy(self, command, expect_response=True):
         """Send command to ESP32 and wait for response"""
         try:
             self.esp32_serial.write(f"{command}\n".encode())
@@ -121,27 +186,32 @@ class RobotArmTester:
         """Initialize the robot arm system for testing"""
         self.logger.info(f"Initializing system for {arm_length_mm}mm arm length")
         
-        # Send initialization command
+        # Send initialization command with robust communication
         init_cmd = f"INIT:{self.test_params['gearbox_type']},{arm_length_mm},{self.test_params['motor_speed']},{self.test_params['motor_acceleration']}"
         
-        if not self.send_esp32_command(init_cmd):
-            raise Exception("Failed to initialize ESP32 system")
+        success, response = self.send_esp32_command(init_cmd, timeout=10.0)
+        if not success:
+            raise Exception(f"Failed to initialize ESP32 system: {response}")
+        
+        self.logger.info(f"System initialized: {response}")
         
         # Home the motor
         self.logger.info("Homing motor...")
-        if not self.send_esp32_command("HOME"):
-            raise Exception("Failed to home motor")
+        success, response = self.send_esp32_command("HOME", timeout=30.0)
+        if not success:
+            raise Exception(f"Failed to home motor: {response}")
         
-        # Wait for homing to complete
+        # Wait for homing to complete with robust status checking
         timeout = 30  # 30 second timeout
         start_time = time.time()
         
         while time.time() - start_time < timeout:
-            if self.send_esp32_command("STATUS"):
-                response = self.esp32_serial.readline().decode().strip()
-                if "HOMED:YES" in response:
-                    self.logger.info("Motor homed successfully")
-                    break
+            success, status_response = self.send_esp32_command("STATUS", timeout=3.0)
+            if success and "HOMED:YES" in status_response:
+                self.logger.info("Motor homed successfully")
+                break
+            elif not success:
+                self.logger.warning(f"Status check failed: {status_response}")
             time.sleep(1)
         else:
             raise Exception("Motor homing timeout")
@@ -179,38 +249,28 @@ class RobotArmTester:
                 break
     
     def esp32_data_thread(self, test_duration):
-        """Thread function for ESP32 data collection"""
+        """Thread function for ESP32 data collection (modernized to use callbacks)"""
         start_time = time.time()
         
-        # Start ESP32 logging
-        self.send_esp32_command("START_LOG")
+        # Start ESP32 logging with robust communication
+        success, response = self.send_esp32_command("START_LOG", timeout=5.0)
+        if not success:
+            self.logger.error(f"Failed to start ESP32 logging: {response}")
+            return
         
+        self.logger.info("ESP32 data logging started")
+        
+        # The actual data collection is now handled by the _handle_esp32_data callback
+        # This thread just manages the timing and cleanup
         while time.time() - start_time < test_duration and self.is_collecting:
-            try:
-                if self.esp32_serial.in_waiting > 0:
-                    line = self.esp32_serial.readline().decode().strip()
-                    if line.startswith("DATA:"):
-                        # Parse ESP32 data: DATA:angle,target_angle,weight,force,torque
-                        data_part = line[5:]  # Remove "DATA:" prefix
-                        values = data_part.split(',')
-                        if len(values) >= 5:
-                            self.esp32_data_queue.put({
-                                'timestamp': datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3],
-                                'current_angle': float(values[0]),
-                                'target_angle': float(values[1]),
-                                'weight': float(values[2]),
-                                'force': float(values[3]),
-                                'torque': float(values[4])
-                            })
-                
-                time.sleep(0.01)  # 10ms polling
-                
-            except Exception as e:
-                self.logger.error(f"ESP32 data collection error: {e}")
-                break
+            time.sleep(0.1)  # Check every 100ms
         
         # Stop ESP32 logging
-        self.send_esp32_command("STOP_LOG")
+        success, response = self.send_esp32_command("STOP_LOG", timeout=5.0)
+        if success:
+            self.logger.info("ESP32 data logging stopped")
+        else:
+            self.logger.error(f"Failed to stop ESP32 logging: {response}")
     
     def run_single_test(self, arm_length_mm, angle, trial):
         """Run a single test for given parameters"""
@@ -226,10 +286,13 @@ class RobotArmTester:
         
         csv_file = output_dir / f"angle_{angle}_trial_{trial}.csv"
         
-        # Move to target angle
+        # Move to target angle with robust communication
         self.logger.info(f"Moving to angle {angle}°")
-        if not self.send_esp32_command(f"MOVE:{angle}"):
-            raise Exception(f"Failed to move to angle {angle}")
+        success, response = self.send_esp32_command(f"MOVE:{angle}", timeout=5.0)
+        if not success:
+            raise Exception(f"Failed to move to angle {angle}: {response}")
+        
+        self.logger.info(f"Movement command accepted: {response}")
         
         # Start data collection
         self.is_collecting = True
@@ -242,19 +305,23 @@ class RobotArmTester:
         current_thread.start()
         esp32_thread.start()
         
-        # Wait for movement to complete (with timeout)
+        # Wait for movement to complete with robust status checking
         move_timeout = 30
         start_time = time.time()
+        movement_completed = False
         
         while time.time() - start_time < move_timeout:
-            if self.send_esp32_command("STATUS"):
-                response = self.esp32_serial.readline().decode().strip()
-                if "MOVING:NO" in response:
-                    self.logger.info(f"Movement to {angle}° completed")
-                    break
+            success, status_response = self.send_esp32_command("STATUS", timeout=3.0)
+            if success and "MOVING:NO" in status_response:
+                self.logger.info(f"Movement to {angle}° completed")
+                movement_completed = True
+                break
+            elif not success:
+                self.logger.warning(f"Status check failed during movement: {status_response}")
             time.sleep(0.5)
-        else:
-            self.logger.warning("Movement timeout - continuing anyway")
+        
+        if not movement_completed:
+            self.logger.warning(f"Movement timeout after {move_timeout}s - continuing anyway")
         
         # Allow for settling time
         time.sleep(self.data_config['settling_time'])
@@ -269,7 +336,11 @@ class RobotArmTester:
         
         # Return to home position
         self.logger.info("Returning to home position")
-        self.send_esp32_command("HOME")
+        success, response = self.send_esp32_command("HOME", timeout=30.0)
+        if not success:
+            self.logger.error(f"Failed to return home: {response}")
+        else:
+            self.logger.info(f"Home command sent: {response}")
         
         # Wait for homing to complete
         time.sleep(5)  # Minimum wait time
@@ -356,8 +427,10 @@ class RobotArmTester:
                         
                         try:
                             self.run_single_test(arm_length, angle, trial)
+                            self.test_stats['tests_completed'] += 1
                         except Exception as e:
                             self.logger.error(f"Test failed: {e}")
+                            self.test_stats['tests_failed'] += 1
                             # Continue with next test
                             continue
                         
@@ -365,6 +438,26 @@ class RobotArmTester:
                         time.sleep(2)
                 
                 self.logger.info(f"Completed all tests for {arm_length}mm arm length")
+            
+            # Log final statistics
+            total_tests = self.test_stats['tests_completed'] + self.test_stats['tests_failed']
+            success_rate = (self.test_stats['tests_completed'] / total_tests * 100) if total_tests > 0 else 0
+            
+            self.logger.info("=" * 50)
+            self.logger.info("TEST SUITE STATISTICS")
+            self.logger.info(f"Tests completed: {self.test_stats['tests_completed']}")
+            self.logger.info(f"Tests failed: {self.test_stats['tests_failed']}")
+            self.logger.info(f"Success rate: {success_rate:.1f}%")
+            self.logger.info(f"Communication errors: {self.test_stats['communication_errors']}")
+            self.logger.info(f"Total retries: {self.test_stats['retry_count']}")
+            self.logger.info("=" * 50)
+            
+            if self.esp32_comm:
+                comm_stats = self.esp32_comm.get_statistics()
+                self.logger.info("COMMUNICATION STATISTICS")
+                for key, value in comm_stats.items():
+                    self.logger.info(f"{key}: {value}")
+                self.logger.info("=" * 50)
             
             self.logger.info("All tests completed successfully!")
             return True
@@ -378,11 +471,26 @@ class RobotArmTester:
     
     def cleanup(self):
         """Clean up resources"""
-        if self.esp32_serial:
-            self.esp32_serial.close()
+        self.logger.info("Cleaning up resources...")
+        
+        # Stop any ongoing data collection
+        self.is_collecting = False
+        
+        # Send emergency stop to ESP32
+        if self.esp32_comm:
+            try:
+                self.esp32_comm.send_command_simple("STOP", timeout=2.0)
+                self.esp32_comm.disconnect()
+            except Exception as e:
+                self.logger.warning(f"Error during ESP32 cleanup: {e}")
+            
         if self.visa_instrument:
-            self.visa_instrument.close()
-        self.logger.info("Resources cleaned up")
+            try:
+                self.visa_instrument.close()
+            except Exception as e:
+                self.logger.warning(f"Error during VISA cleanup: {e}")
+                
+        self.logger.info("Resources cleaned up successfully")
 
 def main():
     """Main function"""

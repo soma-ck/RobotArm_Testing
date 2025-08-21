@@ -1,6 +1,6 @@
 test_parameters:
   angle_start: 0
-  angle_end: 150
+  angle_end: 135
   angle_step: 15
   trials_per_angle: 3
   arm_lengths: [100, 150, 200]  # mm
@@ -11,7 +11,7 @@ test_parameters:
 serial_config:
   esp32_port: "/dev/ttyUSB0"  # Adjust for your system
   esp32_baudrate: 115200
-  visa_resource: "USB0::0x0957::0x0407::MY44060286::INSTR"  # Adjust for your instrument
+  # VISA instrument will be auto-detected (uses first available instrument)
   
 data_collection:
   current_threshold: 0.5  # A

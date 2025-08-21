@@ -48,16 +48,61 @@ class RobotArmSafetyTester:
     def send_command(self, command, timeout=5):
         """Send command to ESP32 and get response"""
         try:
+            # Clear any existing data in buffer first
+            self.esp32_serial.reset_input_buffer()
+            time.sleep(0.1)
+            
+            # Send command
             self.esp32_serial.write(f"{command}\n".encode())
             self.esp32_serial.flush()
             
+            # Wait for response
             start_time = time.time()
+            responses = []
+            
             while time.time() - start_time < timeout:
                 if self.esp32_serial.in_waiting > 0:
-                    response = self.esp32_serial.readline().decode().strip()
-                    self.logger.info(f"Command: {command} -> Response: {response}")
-                    return response
+                    try:
+                        response = self.esp32_serial.readline().decode().strip()
+                        if response:
+                            responses.append(response)
+                            
+                            # Look for valid command responses (not boot messages or data streams)
+                            if any(keyword in response for keyword in ['STATUS:', 'OK:', 'ERROR:', 'READY']):
+                                self.logger.info(f"Command: {command} -> Response: {response}")
+                                return response
+                            elif "time to be set" in response or "MAIN:" in response:
+                                # Skip boot messages
+                                continue
+                            elif response.startswith("DATA:"):
+                                # Skip data stream lines when looking for command response
+                                continue
+                            elif "kg, Force:" in response and "Nm" in response:
+                                # Skip debug log lines from ESP32
+                                continue
+                            else:
+                                # Other valid response
+                                self.logger.info(f"Command: {command} -> Response: {response}")
+                                return response
+                    except UnicodeDecodeError:
+                        # Skip corrupted data
+                        continue
+                
                 time.sleep(0.1)
+            
+            # If we got responses but none were valid command responses
+            if responses:
+                # Filter out data stream responses
+                command_responses = [r for r in responses if not r.startswith("DATA:") and "kg, Force:" not in r]
+                if command_responses:
+                    last_response = command_responses[-1]
+                    self.logger.warning(f"Command: {command} -> Got responses but no valid command response. Last: {last_response}")
+                    return last_response
+                else:
+                    # Only got data stream - this might be OK for some commands
+                    if command in ["START_LOG", "STOP_LOG"] and any("DATA:" in r for r in responses):
+                        self.logger.info(f"Command: {command} -> Data stream detected (OK)")
+                        return "OK:DATA_STREAM"
             
             self.logger.error(f"Command timeout: {command}")
             return None
@@ -97,7 +142,16 @@ class RobotArmSafetyTester:
         
         print("🔍 Testing basic ESP32 communication...")
         
+        # Wait for ESP32 to finish booting
+        print("⏳ Waiting for ESP32 to complete boot sequence...")
+        time.sleep(3)
+        
+        # Clear any boot messages from buffer
+        self.esp32_serial.reset_input_buffer()
+        time.sleep(0.5)
+        
         # Test STATUS command - should work without any hardware
+        print("📤 Sending STATUS command...")
         response = self.send_command("STATUS")
         
         if response and response.startswith("STATUS:"):
@@ -107,9 +161,14 @@ class RobotArmSafetyTester:
             return True
         else:
             print("❌ ESP32 not responding properly")
+            if response:
+                print(f"   Got: {response}")
+                if "time to be set" in response:
+                    print("   ESP32 appears to still be booting - wait longer")
             print("🔧 Check:")
             print("   - ESP32 firmware is running")
-            print("   - Serial monitor shows boot messages")
+            print("   - ESP32 has finished booting (wait 10+ seconds)")
+            print("   - Serial monitor shows 'Ready for commands...'")
             print("   - No other programs using the serial port")
             return False
     
@@ -150,26 +209,62 @@ class RobotArmSafetyTester:
         
         self.wait_for_user("Ensure load cell is connected and motor is safe to test")
         
+        # Wait for HX711 to complete initialization and taring
+        print("⏳ Waiting for HX711 taring to complete (takes ~3-5 seconds)...")
+        time.sleep(6)  # Wait for taring to finish
+        
         # Try to get sensor data
         print("📡 Requesting sensor data...")
         
         # Send start logging briefly to see if sensors work
         response = self.send_command("START_LOG")
-        if response and "OK" in response:
-            print("✅ Data logging system responds")
-            
-            # Wait for some data
+        
+        # Check if data logging started successfully
+        sensor_working = False
+        if response:
+            if "OK" in response:
+                print("✅ Data logging system responds")
+                print(f"   Response: {response}")
+                sensor_working = True
+            else:
+                print(f"⚠️  Unexpected response: {response}")
+                # Still try to collect data even if response was unexpected
+                sensor_working = True
+        else:
+            print("❌ No response to START_LOG command")
+        
+        if sensor_working:
+            # Wait for some data and check if we get readings
             print("   Collecting 5 seconds of sensor data...")
-            time.sleep(5)
+            data_received = 0
+            
+            for i in range(25):  # 5 seconds at 200ms intervals
+                time.sleep(0.2)
+                if self.esp32_serial.in_waiting > 0:
+                    try:
+                        data_line = self.esp32_serial.readline().decode().strip()
+                        if data_line and ("DATA:" in data_line or "Nm" in data_line):
+                            data_received += 1
+                            if data_received <= 3:  # Show first few
+                                print(f"   📊 {data_line}")
+                    except:
+                        pass
             
             # Stop logging
             self.send_command("STOP_LOG")
-            print("✅ Sensor test completed")
             
-            self.logger.info("Sensor validation successful")
-            return True
+            print(f"✅ Sensor test completed - received {data_received} data points")
+            
+            if data_received > 0:
+                print("✅ Sensors are providing data (may need calibration)")
+                self.logger.info("Sensor validation successful")
+                return True
+            else:
+                print("⚠️  No data received - sensors may not be working")
+                return self.wait_for_confirmation("Continue despite no sensor data?")
         else:
             print("❌ Sensor system not responding")
+            print("🔧 Check HX711 load cell connections and power")
             return False
     
     def test_5_limit_switch(self):

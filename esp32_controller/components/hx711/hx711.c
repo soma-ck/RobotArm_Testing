@@ -14,11 +14,11 @@ esp_err_t hx711_init(hx711_t *hx711, gpio_num_t dout_pin, gpio_num_t sck_pin) {
     
     gpio_config_t io_conf = {};
     
-    // Configure DOUT pin as input
+    // Configure DOUT pin as input with pull-down (required for many HX711 boards)
     io_conf.intr_type = GPIO_INTR_DISABLE;
     io_conf.mode = GPIO_MODE_INPUT;
     io_conf.pin_bit_mask = (1ULL << dout_pin);
-    io_conf.pull_down_en = 0;
+    io_conf.pull_down_en = 1;  // Enable pull-down resistor
     io_conf.pull_up_en = 0;
     gpio_config(&io_conf);
     
@@ -27,9 +27,28 @@ esp_err_t hx711_init(hx711_t *hx711, gpio_num_t dout_pin, gpio_num_t sck_pin) {
     io_conf.pin_bit_mask = (1ULL << sck_pin);
     gpio_config(&io_conf);
     
+    // Ensure SCK is LOW to wake up HX711 and start normal operation
     gpio_set_level(sck_pin, 0);
     
+    // Wait for HX711 to wake up and start first conversion
+    vTaskDelay(pdMS_TO_TICKS(100));  // 100ms startup delay
+    
+    // Check if HX711 is responding
+    int ready_count = 0;
+    for (int i = 0; i < 50; i++) {  // Check for 500ms
+        if (gpio_get_level(dout_pin) == 0) {
+            ready_count++;
+        }
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    
     ESP_LOGI(TAG, "HX711 initialized on pins DOUT:%d SCK:%d", dout_pin, sck_pin);
+    ESP_LOGI(TAG, "HX711 ready signals detected: %d/50 (should be >0)", ready_count);
+    
+    if (ready_count == 0) {
+        ESP_LOGW(TAG, "HX711 never showed ready state - check connections!");
+    }
+    
     return ESP_OK;
 }
 

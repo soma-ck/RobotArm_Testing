@@ -11,7 +11,7 @@ test_parameters:
 serial_config:
   esp32_port: "/dev/ttyUSB0"  # Adjust for your system
   esp32_baudrate: 115200
-  visa_resource: null         # Auto-detect instrument
+  # VISA instrument will be auto-detected (uses first available instrument)
   
 data_collection:
   current_threshold: 999.0    # Disabled - no auto-start

@@ -1,4 +1,24 @@
+# Serial communication
 pyserial>=3.5
+
+# Instrument control
 pyvisa>=1.12.0
 pyvisa-py>=0.5.3
+
+# Configuration
 PyYAML>=6.0
+
+# Testing framework (pytest-embedded for ESP32)
+pytest>=7.4.0
+pytest-embedded>=1.8.0
+pytest-embedded-serial-esp>=1.8.0
+pytest-embedded-idf>=1.8.0
+
+# Async support for future network features
+aiohttp>=3.8.0
+aiomqtt>=1.2.0
+
+# Development tools
+black>=23.0.0
+flake8>=6.0.0
+mypy>=1.5.0

@@ -24,11 +24,11 @@ void motor_control_task(void *pvParameters) {
     ESP_LOGI(TAG, "Motor initialized, waiting for commands...");
     
     while (1) {
-        // Check for emergency stop
-        EventBits_t bits = xEventGroupWaitBits(g_event_group, EMERGENCY_STOP_BIT, 
-                                              pdTRUE, pdFALSE, 0);
+        // Check for emergency stop (non-blocking)
+        EventBits_t bits = xEventGroupGetBits(g_event_group);
         if (bits & EMERGENCY_STOP_BIT) {
             stepper_stop(&stepper);
+            xEventGroupClearBits(g_event_group, EMERGENCY_STOP_BIT);
             ESP_LOGW(TAG, "Emergency stop activated");
         }
         
@@ -102,7 +102,7 @@ void motor_control_task(void *pvParameters) {
             last_update = current_time;
         }
         
-        // High frequency loop for smooth motor control (1kHz)
-        vTaskDelay(pdMS_TO_TICKS(1));
+        // Motor control loop at 100Hz (sufficient for smooth control)
+        vTaskDelay(pdMS_TO_TICKS(10));
     }
 }

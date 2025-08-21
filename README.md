@@ -1,11 +1,14 @@
 # Robot Arm Test Automation System
 
-A comprehensive automated testing system for robot arm configurations using ESP-IDF dual-core architecture and Python automation.
+A **modernized** automated testing system for robot arm configurations using ESP-IDF dual-core architecture with industry-standard 2025 testing practices.
 
 ## 🚀 Features
 
 - **Automated Multi-Angle Testing**: 0° to 150° in configurable steps with multiple trials
 - **Dual-Core ESP32**: Real-time motor control on Core 0, data acquisition on Core 1
+- **Modern Serial Protocol v2**: Command-response correlation, priority messaging, error recovery
+- **Robust Communication**: Thread-safe operations with automatic retry and exponential backoff
+- **Professional Testing Framework**: pytest-embedded with comprehensive fixtures and parametrization
 - **Synchronized Data Collection**: Current measurement + torque data with precise timestamps
 - **Flexible Configuration**: YAML-based test parameters and hardware settings
 - **Professional Data Output**: Organized CSV files with complete test metadata
@@ -26,9 +29,17 @@ robot_arm_test_2/
 │   │   └── stepper/               # Stepper motor driver
 │   └── CMakeLists.txt             # Build configuration
 ├── test_automation.py             # Main automation script
-├── run_tests.py                   # Interactive test runner
+├── robust_serial.py               # Modern serial communication module
+├── run_tests.py                   # Multi-mode test runner
+├── test_robust_serial.py          # Serial protocol testing
+├── tests/                         # pytest test suite
+│   ├── conftest.py                # Test fixtures and configuration
+│   ├── test_serial_communication.py  # Serial protocol tests
+│   └── test_motor_control.py      # Motor control tests
 ├── config.yaml                    # Test configuration
-├── requirements.txt               # Python dependencies
+├── pytest.ini                     # pytest configuration
+├── requirements.txt               # Python dependencies (includes pytest-embedded)
+├── todos.md                       # Updated implementation status
 └── CLAUDE.md                      # Development guidelines
 ```
 
@@ -63,8 +74,11 @@ idf.py -p /dev/ttyUSB0 flash monitor
 ### 2. Python Environment
 
 ```bash
-# Install dependencies
+# Install dependencies (includes pytest-embedded for ESP32 testing)
 pip install -r requirements.txt
+
+# Verify installation
+python robust_serial.py --port /dev/ttyUSB0 --command STATUS
 ```
 
 ### 3. 🔒 SAFETY TESTING (REQUIRED FIRST!)
@@ -87,16 +101,32 @@ python test_automation.py
 
 **📖 Read `SAFETY_TESTING.md` for complete safety procedures**
 
-### 4. Production Testing (Only After Safety Tests Pass)
+### 4. Modern Testing Framework (Recommended)
+
+```bash
+# Quick connectivity test
+python run_tests.py quick
+
+# Compare old vs new serial implementation
+python run_tests.py compare
+
+# Serial communication tests only
+python run_tests.py serial -v
+
+# Motor control tests only
+python run_tests.py motor -v
+
+# Complete test suite
+python run_tests.py full -v
+```
+
+### 5. Legacy Testing (Still Available)
 
 ```bash
 # Configure hardware settings in config.yaml
 # Edit esp32_port and visa_resource as needed
 
-# Run tests interactively with custom parameters
-python run_tests.py
-
-# Or use existing configuration for full automation
+# Run original automation script
 python test_automation.py
 ```
 
@@ -132,10 +162,18 @@ test_parameters:
    - Columns: Timestamp, Test_ID, Current_A, Torque_Nm, etc.
    - Complete test metadata in file headers
 
-## 🔌 Serial Protocol
+## 🔌 Serial Protocol v2 (Modernized)
 
-The ESP32 accepts these commands:
+The ESP32 supports both legacy and modern protocol formats:
 
+### Protocol v2 (With Sequence Tracking)
+```
+1234:INIT:B,100,1000,500    # SEQ:COMMAND format
+1235:HOME                   # With sequence tracking
+1236:MOVE:45               # Enables response correlation
+```
+
+### Legacy Protocol v1 (Backward Compatible)
 ```
 INIT:B,100,1000,500     # Initialize: gearbox, arm_mm, speed, acceleration
 HOME                    # Return to limit switch
@@ -143,8 +181,20 @@ MOVE:45                 # Move to 45 degrees
 START_LOG              # Begin data transmission
 STOP_LOG               # End data transmission
 STATUS                 # Get system state
-STOP                   # Emergency stop
+STOP                   # Emergency stop (priority)
 ```
+
+### Response Format
+```
+1234:0:OK:INITIALIZED   # SEQ:TYPE:PAYLOAD (v2)
+OK:INITIALIZED          # Direct response (v1)
+```
+
+### Message Types
+- `0`: Command Response (High Priority)
+- `1`: Data Stream (Low Priority) 
+- `2`: Status Update (Normal Priority)
+- `3`: Error Message (Critical Priority)
 
 ## 📈 Data Format
 
@@ -175,27 +225,83 @@ Each CSV file contains:
 
 **⚠️ NEVER skip safety testing - it prevents hardware damage!**
 
-## 🛠️ Development
+## 🛠️ Development (2025 Standards)
 
 - **ESP-IDF**: Use latest stable version (5.0+)
-- **Python**: Requires 3.8+ with PySerial, PyVISA, PyYAML
+- **Python**: Requires 3.10+ for modern testing framework
+- **Dependencies**: pytest-embedded, RobustSerial, PyVISA, PyYAML
+- **Testing**: pytest with hardware-in-the-loop fixtures
 - **Hardware**: ESP32-DevKitC or compatible
 - **IDE**: VS Code with ESP-IDF extension recommended
 
+### Testing Workflow
+```bash
+# Direct pytest usage
+pytest -m "serial" -v                    # Serial tests only
+pytest -m "motor and not slow" -v        # Quick motor tests
+pytest tests/test_serial_communication.py # Specific test file
+
+# Test runner convenience
+python run_tests.py quick                 # Basic connectivity
+python run_tests.py compare               # Old vs new comparison
+```
+
 ## 🔧 Troubleshooting
 
+### Communication Issues
 1. **ESP32 Not Detected**: Check USB cable and drivers
-2. **Motor Not Moving**: Verify power supply and pin connections
-3. **Current Measurement**: Ensure VISA instrument is connected and drivers installed
-4. **Data Sync Issues**: Check system timestamps and sampling rates
+2. **Serial Timeouts**: Use `python run_tests.py compare` to test old vs new protocols
+3. **Protocol Errors**: Check `robust_serial.py` logs for detailed error messages
+4. **Connection Drops**: RobustSerial automatically retries with exponential backoff
 
-## 📝 Next Steps
+### Hardware Issues
+5. **Motor Not Moving**: Verify power supply and pin connections
+6. **Current Measurement**: Ensure VISA instrument is connected and drivers installed
+7. **Data Sync Issues**: Check system timestamps and sampling rates
 
-The system is ready for testing with:
-- ✅ Complete ESP-IDF dual-core firmware
-- ✅ Automated Python test runner
-- ✅ Synchronized data collection
-- ✅ Professional CSV output
-- ⏳ Hardware validation and calibration
+### Testing Issues
+8. **Test Failures**: Run `python run_tests.py quick` for basic connectivity
+9. **pytest Errors**: Ensure Python 3.10+ and `pip install -r requirements.txt`
+10. **Hardware Tests**: Use `-m "not hardware"` to skip hardware-dependent tests
 
-For detailed implementation notes, see `CLAUDE.md` and the project documentation.
+### Debug Tools
+```bash
+# Test serial communication directly
+python robust_serial.py --port /dev/ttyUSB0 --command STATUS
+
+# Compare protocols
+python run_tests.py compare
+
+# Detailed serial logging
+python test_robust_serial.py  # Full interactive test
+```
+
+## 📝 Implementation Status
+
+### ✅ Completed (August 2025)
+- **ESP32 Serial Protocol v2**: Priority messaging, sequence tracking, error recovery
+- **RobustSerial Communication**: Thread-safe, retry logic, proper synchronization
+- **Modern Testing Framework**: pytest-embedded with comprehensive fixtures
+- **Error Handling**: Timeouts, exponential backoff, graceful recovery
+- **Backward Compatibility**: Legacy protocol v1 still supported
+- **Test Suite**: Serial communication, motor control, integration tests
+- **Multi-Mode Testing**: Quick/full/serial/motor test modes
+
+### 🔄 In Progress
+- **Test Automation Migration**: Update test_automation.py to use RobustSerial
+- **Documentation Updates**: Complete API documentation
+
+### 🎯 Future Enhancements
+- **Network Protocols**: MQTT data streaming, REST API endpoints
+- **Web Dashboard**: Remote monitoring and control interface
+- **Multi-Device Support**: Coordinate multiple robot arms
+
+## 🔗 Key Files
+
+- **`robust_serial.py`**: Modern serial communication with error handling
+- **`run_tests.py`**: Multi-mode test runner for different scenarios
+- **`tests/`**: Comprehensive pytest suite with ESP32 fixtures
+- **`todos.md`**: Detailed implementation status and remaining tasks
+- **`CLAUDE.md`**: Development guidelines and architecture notes
+
+For detailed implementation notes and troubleshooting, see the updated documentation.
