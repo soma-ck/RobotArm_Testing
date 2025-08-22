@@ -14,9 +14,13 @@
         <!-- Header -->
         <header class="header">
             <h1>Robot Arm Test Dashboard</h1>
-            <div class="connection-status">
-                <span id="connection-indicator" class="status-indicator disconnected">●</span>
-                <span id="connection-text">Disconnected</span>
+            <div>
+                <div class="connection-status">
+                    <span id="connection-indicator" class="status-indicator disconnected"></span>
+                    <span id="connection-text">Disconnected</span>
+                </div>
+                <button class="btn btn-secondary header-btn" onclick="openCommandLog()" title="View command history and responses">Command Log</button>
+                <button class="theme-toggle" onclick="toggleTheme()">🌙</button>
             </div>
         </header>
 
@@ -35,29 +39,47 @@
                 <div class="control-group">
                     <h3>System Control</h3>
                     <div class="button-row">
-                        <button id="home-btn" class="btn btn-action" disabled>Home Motor</button>
-                        <button id="stop-btn" class="btn btn-danger" disabled>Emergency Stop</button>
+                        <button id="home-btn" class="btn btn-action" disabled title="Move motor to home/zero position using limit switch">Home Motor</button>
+                        <button id="stop-btn" class="btn btn-danger" disabled title="Emergency stop - immediately halt all motor movement">Emergency Stop</button>
                     </div>
                     <div class="input-group">
                         <label for="angle-input">Move to Angle (°):</label>
-                        <input type="number" id="angle-input" min="0" max="180" step="1" value="90" disabled>
-                        <button id="move-btn" class="btn btn-action" disabled>Move</button>
+                        <input type="number" id="angle-input" min="0" max="180" step="1" value="90" disabled title="Target angle in degrees (0-180°)">
+                        <button id="move-btn" class="btn btn-action" disabled title="Move motor to specified angle position">Move</button>
+                        <small>Range: 0° to 180° (stepper motor position)</small>
                     </div>
                 </div>
 
                 <div class="control-group">
                     <h3>Data Logging</h3>
-                    <button id="start-log-btn" class="btn btn-success" disabled>Start Logging</button>
-                    <button id="stop-log-btn" class="btn btn-warning" disabled>Stop Logging</button>
+                    <button id="start-log-btn" class="btn btn-success" disabled title="Begin real-time data collection from ESP32 and current sensor">Start Logging</button>
+                    <button id="stop-log-btn" class="btn btn-warning" disabled title="Stop data collection and streaming">Stop Logging</button>
+                    <small>Records position, current, torque, and force data</small>
                 </div>
 
                 <div class="control-group">
                     <h3>System Initialization</h3>
                     <div class="init-inputs">
-                        <input type="text" id="gearbox-input" placeholder="Gearbox (e.g., B)" value="B">
-                        <input type="number" id="arm-length-input" placeholder="Arm Length (mm)" value="150">
-                        <input type="number" id="speed-input" placeholder="Speed" value="1000">
-                        <input type="number" id="accel-input" placeholder="Acceleration" value="500">
+                        <div class="input-wrapper">
+                            <label for="gearbox-input">Gearbox Type</label>
+                            <input type="text" id="gearbox-input" placeholder="B" value="B" title="Gearbox identifier (A, B, C, etc.)">
+                            <small>Motor gearbox configuration identifier</small>
+                        </div>
+                        <div class="input-wrapper">
+                            <label for="arm-length-input">Arm Length (mm)</label>
+                            <input type="number" id="arm-length-input" placeholder="150" value="150" min="50" max="500" title="Physical arm length in millimeters">
+                            <small>Physical length of the robot arm in mm</small>
+                        </div>
+                        <div class="input-wrapper">
+                            <label for="speed-input">Max Speed (steps/sec)</label>
+                            <input type="number" id="speed-input" placeholder="1000" value="1000" min="100" max="3000" title="Maximum motor speed in steps per second">
+                            <small>Maximum motor movement speed</small>
+                        </div>
+                        <div class="input-wrapper">
+                            <label for="accel-input">Acceleration (steps/sec²)</label>
+                            <input type="number" id="accel-input" placeholder="500" value="500" min="50" max="1500" title="Motor acceleration in steps per second squared">
+                            <small>Motor acceleration/deceleration rate</small>
+                        </div>
                     </div>
                     <button id="init-btn" class="btn btn-primary" disabled>Initialize System</button>
                 </div>
@@ -143,13 +165,24 @@
                 </div>
             </section>
 
-            <!-- Command Log -->
-            <section class="card log-panel">
-                <h2>Command Log</h2>
-                <div id="command-log" class="log-container"></div>
-                <button id="clear-log-btn" class="btn btn-secondary">Clear Log</button>
-            </section>
         </main>
+
+        <!-- Command Log Modal -->
+        <div id="command-log-modal" class="modal-backdrop">
+            <div class="modal">
+                <div class="modal-header">
+                    <h3>Command Log</h3>
+                    <button class="btn btn-secondary" onclick="closeCommandLog()">×</button>
+                </div>
+                <div class="modal-body">
+                    <div id="command-log" class="log-container"></div>
+                </div>
+                <div class="modal-footer">
+                    <button id="clear-log-btn" class="btn btn-secondary">Clear Log</button>
+                    <button class="btn btn-primary" onclick="closeCommandLog()">Close</button>
+                </div>
+            </div>
+        </div>
     </div>
 
     <script>
@@ -169,12 +202,7 @@
             torqueValues: []
         };
 
-        // Initialize when page loads
-        document.addEventListener('DOMContentLoaded', function() {
-            initializeSocket();
-            initializeCharts();
-            setupEventListeners();
-        });
+        // Initialize when page loads (removed duplicate)
 
         // Socket.IO initialization
         function initializeSocket() {
@@ -487,6 +515,57 @@
         function clearLog() {
             document.getElementById('command-log').innerHTML = '';
         }
+
+        // Modal functions
+        function openCommandLog() {
+            const modal = document.getElementById('command-log-modal');
+            modal.classList.add('show');
+        }
+
+        function closeCommandLog() {
+            const modal = document.getElementById('command-log-modal');
+            modal.classList.remove('show');
+        }
+
+        // Close modal when clicking outside
+        document.addEventListener('click', function(event) {
+            const modal = document.getElementById('command-log-modal');
+            if (event.target === modal) {
+                closeCommandLog();
+            }
+        });
+
+        // Theme management
+        function toggleTheme() {
+            const currentTheme = document.documentElement.getAttribute('data-theme');
+            const newTheme = currentTheme === 'dark' ? 'light' : 'dark';
+            document.documentElement.setAttribute('data-theme', newTheme);
+            localStorage.setItem('theme', newTheme);
+            
+            // Update button text
+            const button = document.querySelector('.theme-toggle');
+            button.textContent = newTheme === 'dark' ? '☀️' : '🌙';
+        }
+
+        // Load saved theme or default to light
+        function loadTheme() {
+            const savedTheme = localStorage.getItem('theme') || 'light';
+            document.documentElement.setAttribute('data-theme', savedTheme);
+            
+            // Update button text
+            const button = document.querySelector('.theme-toggle');
+            if (button) {
+                button.textContent = savedTheme === 'dark' ? '☀️' : '🌙';
+            }
+        }
+
+        // Load theme on page load
+        document.addEventListener('DOMContentLoaded', function() {
+            loadTheme();
+            initializeSocket();
+            initializeCharts();
+            setupEventListeners();
+        });
     </script>
 </body>
 </html>
