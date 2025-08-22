@@ -3,7 +3,9 @@
 #include "esp_rom_sys.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "esp_timer.h"
 #include <math.h>
+#include <stdlib.h>
 
 static const char *TAG = "STEPPER";
 
@@ -22,8 +24,23 @@ esp_err_t stepper_init(stepper_t *stepper, gpio_num_t step_pin, gpio_num_t dir_p
     stepper->acceleration = 500.0;
     stepper->current_speed = 0.0;
     stepper->state = STEPPER_IDLE;
-    stepper->last_step_time = 0;
-    stepper->step_interval = 0;
+    
+    // Initialize microsecond timing
+    stepper->last_step_time_us = 0;
+    stepper->step_interval_us = 0;
+    stepper->last_update_time_us = 0;
+    
+    // Initialize direction tracking - match initial DIR pin LOW
+    stepper->last_direction = -1;  // Match initial DIR pin state (LOW = negative)
+    
+    // Set default timing parameters (microseconds)
+    stepper->step_pulse_width_us = 10;  // 10μs pulse width
+    stepper->dir_setup_time_us = 5;     // 5μs DIR setup time
+    
+    // Initialize limit switch debouncing
+    stepper->last_limit_check_us = esp_timer_get_time();  // Initialize with current time
+    stepper->limit_state = false;
+    stepper->homed_flag = false;
     
     gpio_config_t io_conf = {};
     
@@ -66,20 +83,31 @@ void stepper_set_acceleration(stepper_t *stepper, float acceleration) {
     stepper->acceleration = acceleration;
 }
 
+void stepper_set_step_pulse_width(stepper_t *stepper, uint32_t width_us) {
+    stepper->step_pulse_width_us = width_us;
+}
+
+void stepper_set_dir_setup_time(stepper_t *stepper, uint32_t setup_us) {
+    stepper->dir_setup_time_us = setup_us;
+}
+
 esp_err_t stepper_move_to_angle(stepper_t *stepper, float angle) {
     if (stepper->state == STEPPER_MOVING || stepper->state == STEPPER_HOMING) {
         ESP_LOGW(TAG, "Motor already moving");
         return ESP_ERR_INVALID_STATE;
     }
     
-    stepper->target_position = (long)(angle * stepper->steps_per_degree);
+    stepper->target_position = lroundf(angle * stepper->steps_per_degree);
     stepper->state = STEPPER_MOVING;
     
-    // Set direction
-    if (stepper->target_position > stepper->current_position) {
-        gpio_set_level(stepper->dir_pin, 1);
-    } else {
-        gpio_set_level(stepper->dir_pin, 0);
+    // Determine initial direction
+    int direction = (stepper->target_position > stepper->current_position) ? 1 : -1;
+    
+    // Set direction with setup time
+    if (direction != stepper->last_direction) {
+        gpio_set_level(stepper->dir_pin, direction > 0 ? 1 : 0);
+        esp_rom_delay_us(stepper->dir_setup_time_us);
+        stepper->last_direction = direction;
     }
     
     ESP_LOGI(TAG, "Moving to angle %.1f° (target pos: %ld)", angle, stepper->target_position);
@@ -94,7 +122,15 @@ esp_err_t stepper_home(stepper_t *stepper) {
     
     stepper->state = STEPPER_HOMING;
     stepper->current_speed = 400.0;  // Constant homing speed
-    gpio_set_level(stepper->dir_pin, 0);  // Direction towards limit switch
+    stepper->homed_flag = false;
+    
+    // Set direction towards limit switch (negative direction)
+    int direction = -1;
+    if (direction != stepper->last_direction) {
+        gpio_set_level(stepper->dir_pin, 0);
+        esp_rom_delay_us(stepper->dir_setup_time_us);
+        stepper->last_direction = direction;
+    }
     
     ESP_LOGI(TAG, "Homing started");
     return ESP_OK;
@@ -108,34 +144,87 @@ void stepper_stop(stepper_t *stepper) {
 }
 
 bool stepper_is_at_limit(stepper_t *stepper) {
-    return gpio_get_level(stepper->limit_pin) == 0;  // LOW = pressed
+    int64_t current_time = esp_timer_get_time();
+    bool current_reading = gpio_get_level(stepper->limit_pin) == 0;  // LOW = pressed
+    
+    // Simple debouncing - only update state if reading is stable for 1ms
+    if (current_reading != stepper->limit_state) {
+        if (current_time - stepper->last_limit_check_us > 1000) { // 1ms debounce
+            stepper->limit_state = current_reading;
+            stepper->last_limit_check_us = current_time;
+        }
+    } else {
+        stepper->last_limit_check_us = current_time;
+    }
+    
+    return stepper->limit_state;
+}
+
+bool stepper_is_homed(stepper_t *stepper) {
+    return stepper->homed_flag;
 }
 
 void stepper_run(stepper_t *stepper) {
-    TickType_t current_time = xTaskGetTickCount();
+    int64_t current_time = esp_timer_get_time();  // Microsecond precision
     
     if (stepper->state == STEPPER_IDLE) {
         return;
     }
     
     if (stepper->state == STEPPER_HOMING) {
-        if (stepper_is_at_limit(stepper)) {
-            stepper->current_position = 0;
-            stepper->target_position = 0;
-            stepper->state = STEPPER_IDLE;
-            stepper->current_speed = 0.0;
-            ESP_LOGI(TAG, "Homing complete");
-            return;
+        static enum { HOMING_APPROACH, HOMING_BACKOFF, HOMING_SLOW_APPROACH } homing_phase = HOMING_APPROACH;
+        static long backoff_target = 0;
+        
+        if (homing_phase == HOMING_APPROACH) {
+            // Fast approach to limit switch
+            stepper->current_speed = 400.0;  // Fast homing speed
+            if (stepper_is_at_limit(stepper)) {
+                // Hit the limit, start backing off
+                homing_phase = HOMING_BACKOFF;
+                backoff_target = stepper->current_position - 100;  // Back off 100 steps
+                ESP_LOGI(TAG, "Hit limit, backing off...");
+            }
+        } else if (homing_phase == HOMING_BACKOFF) {
+            // Back away from limit switch
+            stepper->current_speed = 200.0;  // Medium speed for backoff
+            if (stepper->current_position <= backoff_target) {
+                // Finished backing off, start slow approach
+                homing_phase = HOMING_SLOW_APPROACH;
+                stepper->current_speed = 50.0;  // Slow final approach
+                ESP_LOGI(TAG, "Backoff complete, slow approach...");
+            }
+        } else if (homing_phase == HOMING_SLOW_APPROACH) {
+            // Slow final approach
+            stepper->current_speed = 50.0;
+            if (stepper_is_at_limit(stepper)) {
+                // Final homing complete
+                stepper->current_position = 0;
+                stepper->target_position = 0;
+                stepper->state = STEPPER_IDLE;
+                stepper->current_speed = 0.0;
+                stepper->homed_flag = true;
+                homing_phase = HOMING_APPROACH;  // Reset for next homing
+                ESP_LOGI(TAG, "Precision homing complete");
+                return;
+            }
         }
         
-        stepper->step_interval = pdMS_TO_TICKS(1000.0 / stepper->current_speed);
+        // Calculate step interval in microseconds
+        stepper->step_interval_us = (uint32_t)(1000000.0 / stepper->current_speed);
         
-        if (current_time - stepper->last_step_time >= stepper->step_interval) {
+        if (current_time - stepper->last_step_time_us >= stepper->step_interval_us) {
             gpio_set_level(stepper->step_pin, 1);
-            esp_rom_delay_us(2);
+            esp_rom_delay_us(stepper->step_pulse_width_us);
             gpio_set_level(stepper->step_pin, 0);
-            stepper->current_position--;
-            stepper->last_step_time = current_time;
+            
+            // Move based on homing phase
+            if (homing_phase == HOMING_APPROACH || homing_phase == HOMING_SLOW_APPROACH) {
+                stepper->current_position--;  // Towards limit switch
+            } else {
+                stepper->current_position++;  // Away from limit switch
+            }
+            
+            stepper->last_step_time_us = current_time;
         }
         return;
     }
@@ -150,33 +239,69 @@ void stepper_run(stepper_t *stepper) {
             return;
         }
         
-        // Simple acceleration/deceleration profile
-        long steps_to_stop = (long)(stepper->current_speed * stepper->current_speed / (2.0 * stepper->acceleration));
+        // Check for unexpected limit switch hit during movement
+        if (distance_to_go < 0 && stepper_is_at_limit(stepper)) {
+            stepper->state = STEPPER_ERROR;
+            stepper->current_speed = 0.0;
+            ESP_LOGE(TAG, "Unexpected limit switch hit during move - stopping");
+            return;
+        }
         
-        if (abs(distance_to_go) <= steps_to_stop) {
-            // Decelerate
-            stepper->current_speed -= stepper->acceleration * 0.001;  // Assuming 1ms loop
-            if (stepper->current_speed < 100.0) stepper->current_speed = 100.0;
+        // Calculate actual dt from last update (in seconds)
+        if (stepper->last_update_time_us == 0) stepper->last_update_time_us = current_time;
+        float dt = (current_time - stepper->last_update_time_us) / 1000000.0f;  // Convert to seconds
+        
+        // Clamp dt to prevent speed spikes after long delays (max 10ms)
+        if (dt > 0.010f) dt = 0.010f;
+        
+        stepper->last_update_time_us = current_time;
+        
+        // Proper acceleration/deceleration profile using v² = 2as
+        float distance_to_stop = (stepper->current_speed * stepper->current_speed) / (2.0f * stepper->acceleration);
+        
+        if (labs(distance_to_go) <= (long)distance_to_stop) {
+            // Decelerate - let speed go to zero naturally
+            stepper->current_speed -= stepper->acceleration * dt;
+            if (stepper->current_speed < 0.0f) stepper->current_speed = 0.0f;
         } else {
             // Accelerate
-            stepper->current_speed += stepper->acceleration * 0.001;
+            stepper->current_speed += stepper->acceleration * dt;
             if (stepper->current_speed > stepper->max_speed) stepper->current_speed = stepper->max_speed;
         }
         
-        stepper->step_interval = pdMS_TO_TICKS(1000.0 / stepper->current_speed);
+        // Handle direction changes during movement
+        int current_direction = (distance_to_go > 0) ? 1 : -1;
+        if (current_direction != stepper->last_direction) {
+            gpio_set_level(stepper->dir_pin, current_direction > 0 ? 1 : 0);
+            esp_rom_delay_us(stepper->dir_setup_time_us);
+            stepper->last_direction = current_direction;
+            // Skip stepping in this cycle to ensure DIR setup time
+            stepper->last_step_time_us = current_time;
+            return;  // Exit early to enforce DIR setup time before next step
+        }
         
-        if (current_time - stepper->last_step_time >= stepper->step_interval) {
+        // Skip stepping if speed is too low (essentially stopped)
+        if (stepper->current_speed < 1.0f) {
+            stepper->current_speed = 0.0f;
+            return;
+        }
+        
+        // Calculate step interval in microseconds
+        stepper->step_interval_us = (uint32_t)(1000000.0f / stepper->current_speed);
+        
+        // Ensure minimum step interval (prevent too-fast stepping)
+        if (stepper->step_interval_us < 50) {  // Minimum 50μs between steps
+            stepper->step_interval_us = 50;
+        }
+        
+        if (current_time - stepper->last_step_time_us >= stepper->step_interval_us) {
             gpio_set_level(stepper->step_pin, 1);
-            esp_rom_delay_us(2);
+            esp_rom_delay_us(stepper->step_pulse_width_us);
             gpio_set_level(stepper->step_pin, 0);
             
-            if (distance_to_go > 0) {
-                stepper->current_position++;
-            } else {
-                stepper->current_position--;
-            }
-            
-            stepper->last_step_time = current_time;
+            // Update position based on current direction
+            stepper->current_position += current_direction;
+            stepper->last_step_time_us = current_time;
         }
     }
 }

@@ -82,22 +82,28 @@ void motor_control_task(void *pvParameters) {
         if (current_time - last_update >= pdMS_TO_TICKS(50)) {
             stepper_state_t state = stepper_get_state(&stepper);
             float current_angle = stepper_get_current_angle(&stepper);
-            bool is_homed = (state != STEPPER_HOMING && stepper.current_position == 0);
+            bool is_homed = stepper_is_homed(&stepper);
             bool is_moving = (state == STEPPER_MOVING || state == STEPPER_HOMING);
             
             // Update shared state
             update_motor_state(current_angle, is_homed, is_moving);
             
             // Signal events
-            if (state == STEPPER_IDLE && stepper.current_position == 0 && !is_homed) {
+            static bool was_homed = false;  // Track previous homed state
+            if (is_homed && !was_homed) {
                 // Just completed homing
                 xEventGroupSetBits(g_event_group, MOTOR_HOMED_BIT);
                 ESP_LOGI(TAG, "Homing completed");
-            } else if (state == STEPPER_IDLE && is_moving) {
+                was_homed = true;
+            }
+            
+            static bool was_moving = false;  // Track previous moving state
+            if (!is_moving && was_moving && state == STEPPER_IDLE) {
                 // Just completed a move
                 xEventGroupSetBits(g_event_group, MOTOR_MOVE_COMPLETE_BIT);
                 ESP_LOGI(TAG, "Move completed to %.1f°", current_angle);
             }
+            was_moving = is_moving;
             
             last_update = current_time;
         }
