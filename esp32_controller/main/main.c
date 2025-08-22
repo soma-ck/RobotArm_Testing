@@ -16,7 +16,8 @@
 
 static const char *TAG = "MAIN";
 
-// WiFi credentials
+// WiFi credentials - TODO: Move to Kconfig/sdkconfig or environment variables for production
+// These are hardcoded for testing but should not be committed in production code
 #define WIFI_SSID      "BELL446"
 #define WIFI_PASS      "iEEE2023?"
 #define WIFI_MAXIMUM_RETRY  5

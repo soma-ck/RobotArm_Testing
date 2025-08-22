@@ -1,9 +1,15 @@
 #ifndef SERIAL_PROTOCOL_H
 #define SERIAL_PROTOCOL_H
 
+#include <stddef.h>
 #include "esp_err.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
+
+// Buffer sizes
+#define CMD_BUFFER_SIZE     256
+#define RESP_BUFFER_SIZE    512
+#define MSG_QUEUE_SIZE      20
 
 // Message types for protocol v2
 typedef enum {
@@ -43,11 +49,6 @@ typedef struct {
 // Protocol v2 format: SEQ:TYPE:PAYLOAD
 #define PROTOCOL_VERSION    2
 #define MAX_SEQUENCE_ID     0xFFFFFFFF
-
-// Buffer sizes
-#define CMD_BUFFER_SIZE     256
-#define RESP_BUFFER_SIZE    512
-#define MSG_QUEUE_SIZE      20
 
 // Core functions
 esp_err_t serial_protocol_init(void);

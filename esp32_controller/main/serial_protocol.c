@@ -15,8 +15,9 @@ static const char *TAG = "SERIAL_PROTOCOL";
 #define UART_NUM UART_NUM_0
 #define BUF_SIZE 1024
 
-// Protocol v2 globals
-QueueHandle_t g_message_queue = NULL;
+// Protocol v2 globals - separate queues by priority
+static QueueHandle_t g_priority_queues[4] = {NULL}; // Critical, High, Normal, Low
+QueueHandle_t g_message_queue = NULL; // Kept for backward compatibility, maps to normal priority
 static uint32_t g_sequence_counter = 1;
 static SemaphoreHandle_t g_uart_mutex = NULL;
 static SemaphoreHandle_t g_sequence_mutex = NULL;
@@ -36,12 +37,22 @@ esp_err_t serial_protocol_init(void) {
     ESP_ERROR_CHECK(uart_set_pin(UART_NUM, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE, 
                                  UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE));
     
-    // Initialize protocol v2 components
-    g_message_queue = xQueueCreate(MSG_QUEUE_SIZE, sizeof(protocol_message_t));
+    // Initialize protocol v2 components - create priority queues
+    for (int i = 0; i < 4; i++) {
+        g_priority_queues[i] = xQueueCreate(MSG_QUEUE_SIZE, sizeof(protocol_message_t));
+        if (!g_priority_queues[i]) {
+            ESP_LOGE(TAG, "Failed to create priority queue %d", i);
+            return ESP_FAIL;
+        }
+    }
+    
+    // Set backward compatibility queue to normal priority
+    g_message_queue = g_priority_queues[MSG_PRIORITY_NORMAL];
+    
     g_uart_mutex = xSemaphoreCreateMutex();
     g_sequence_mutex = xSemaphoreCreateMutex();
     
-    if (!g_message_queue || !g_uart_mutex || !g_sequence_mutex) {
+    if (!g_uart_mutex || !g_sequence_mutex) {
         ESP_LOGE(TAG, "Failed to create protocol v2 components");
         return ESP_FAIL;
     }
@@ -65,7 +76,7 @@ uint32_t get_next_sequence_id(void) {
 
 esp_err_t send_prioritized_message(message_type_t type, message_priority_t priority, 
                                   const char* payload, uint32_t sequence_id) {
-    if (!payload || !g_message_queue) {
+    if (!payload || priority < 0 || priority >= 4 || !g_priority_queues[priority]) {
         return ESP_ERR_INVALID_ARG;
     }
     
@@ -83,8 +94,8 @@ esp_err_t send_prioritized_message(message_type_t type, message_priority_t prior
     // For critical messages, use non-blocking send
     TickType_t timeout = (priority == MSG_PRIORITY_CRITICAL) ? 0 : pdMS_TO_TICKS(10);
     
-    if (xQueueSend(g_message_queue, &msg, timeout) != pdTRUE) {
-        ESP_LOGW(TAG, "Failed to queue message seq:%lu type:%d", sequence_id, type);
+    if (xQueueSend(g_priority_queues[priority], &msg, timeout) != pdTRUE) {
+        ESP_LOGW(TAG, "Failed to queue message seq:%lu type:%d priority:%d", sequence_id, type, priority);
         return ESP_ERR_TIMEOUT;
     }
     
@@ -220,7 +231,25 @@ static void process_command(const char* cmd) {
         send_prioritized_message(MSG_TYPE_COMMAND_RESPONSE, MSG_PRIORITY_CRITICAL, "OK:STOPPED", sequence_id);
     }
     else if (strcmp(command, "STATUS") == 0) {
-        send_status();
+        // Build status response directly and send as command response
+        char buffer[RESP_BUFFER_SIZE];
+        
+        if (xSemaphoreTake(g_state_mutex, pdMS_TO_TICKS(10)) == pdTRUE) {
+            snprintf(buffer, sizeof(buffer),
+                    "%s:ANGLE:%.1f,HOMED:%s,MOVING:%s,READY:%s",
+                    RESP_STATUS,
+                    g_system_state.current_angle,
+                    g_system_state.motor_homed ? "YES" : "NO",
+                    g_system_state.motor_moving ? "YES" : "NO",
+                    g_system_state.system_ready ? "YES" : "NO");
+            xSemaphoreGive(g_state_mutex);
+            
+            send_command_response(buffer, sequence_id);
+            // Optionally also send as status stream message
+            queue_status_message(buffer);
+        } else {
+            send_command_response("ERROR:STATUS_UNAVAILABLE", sequence_id);
+        }
     }
     else if (strcmp(command, "START_LOG") == 0) {
         if (xSemaphoreTake(g_state_mutex, pdMS_TO_TICKS(100)) == pdTRUE) {
@@ -306,26 +335,18 @@ void serial_protocol_task(void *pvParameters) {
             }
         }
         
-        // Process outgoing messages by priority
+        // Process outgoing messages by priority - check each priority queue in order
         TickType_t msg_timeout = pdMS_TO_TICKS(1);
-        
-        // Process messages in priority order: CRITICAL -> HIGH -> NORMAL -> LOW
         bool message_sent = false;
+        
         for (int priority = MSG_PRIORITY_CRITICAL; priority <= MSG_PRIORITY_LOW && !message_sent; priority++) {
-            
-            // Check message queue for messages of current priority level
-            if (xQueueReceive(g_message_queue, &pending_msg, msg_timeout) == pdTRUE) {
-                if (pending_msg.priority == priority) {
-                    transmit_message(&pending_msg);
-                    message_sent = true;
-                } else {
-                    // Put message back if it's not the right priority
-                    // This is a simplified approach - a proper implementation would use separate queues
-                    xQueueSendToFront(g_message_queue, &pending_msg, 0);
-                }
+            // Check the specific priority queue
+            if (xQueueReceive(g_priority_queues[priority], &pending_msg, msg_timeout) == pdTRUE) {
+                transmit_message(&pending_msg);
+                message_sent = true;
             }
             
-            msg_timeout = 0; // Only wait for first priority level
+            msg_timeout = 0; // Only wait for first priority level (critical)
         }
         
         // Generate periodic data if logging is enabled (lowest priority)

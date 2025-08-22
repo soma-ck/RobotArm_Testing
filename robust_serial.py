@@ -337,7 +337,7 @@ class RobustSerial:
             raise SerialError("Serial port not open")
         
         try:
-            message = f"{data}\\n"
+            message = f"{data}\n"
             self.serial.write(message.encode('utf-8'))
             self.serial.flush()
             self.logger.debug(f"TX: {data}")
@@ -357,8 +357,8 @@ class RobustSerial:
                     buffer += data
                     
                     # Process complete lines
-                    while '\\n' in buffer:
-                        line, buffer = buffer.split('\\n', 1)
+                    while '\n' in buffer:
+                        line, buffer = buffer.split('\n', 1)
                         line = line.strip()
                         if line:
                             self._process_line(line)
@@ -377,7 +377,7 @@ class RobustSerial:
             self.logger.debug(f"RX: {line}")
             
             # Try to parse protocol v2 format: SEQ:TYPE:PAYLOAD
-            match = re.match(r'^(\\d+):(\\d+):(.*)$', line)
+            match = re.match(r'^(\d+):(\d+):(.*)$', line)
             if match:
                 sequence_id = int(match.group(1))
                 message_type = MessageType(int(match.group(2)))
@@ -426,9 +426,18 @@ class RobustSerial:
         
         with self.command_lock:
             if sequence_id in self.pending_commands:
-                # Determine success/failure
-                success = message.payload.startswith('OK:')
-                response = message.payload[3:] if success else message.payload
+                # Determine success/failure - treat both OK: and STATUS: as success
+                is_ok_response = message.payload.startswith('OK:')
+                is_status_response = message.payload.startswith('STATUS:')
+                success = is_ok_response or is_status_response
+                
+                if is_ok_response:
+                    response = message.payload[3:]  # Strip 'OK:' prefix
+                elif is_status_response:
+                    response = message.payload      # Keep full STATUS response
+                else:
+                    response = message.payload
+                    
                 error = None if success else message.payload
                 
                 # Store result
