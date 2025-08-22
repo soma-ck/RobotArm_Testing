@@ -16,6 +16,12 @@ typedef enum {
     STEPPER_ERROR
 } stepper_state_t;
 
+typedef enum {
+    HOMING_APPROACH,
+    HOMING_BACKOFF,
+    HOMING_SLOW_APPROACH
+} homing_phase_t;
+
 typedef struct {
     gpio_num_t step_pin;
     gpio_num_t dir_pin;
@@ -50,6 +56,10 @@ typedef struct {
     int64_t last_limit_check_us;
     bool limit_state;
     bool homed_flag;
+    
+    // Homing state management
+    homing_phase_t homing_phase;
+    long backoff_target;
 } stepper_t;
 
 esp_err_t stepper_init(stepper_t *stepper, gpio_num_t step_pin, gpio_num_t dir_pin, gpio_num_t limit_pin);
