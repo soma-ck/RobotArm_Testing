@@ -6,8 +6,8 @@
     <title>Robot Arm Dashboard</title>
     <link rel="stylesheet" href="{{ url_for('static', filename='dashboard.css') }}">
     <script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.7.4/socket.io.js"></script>
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.0/chart.min.js"></script>
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/chartjs-adapter-date-fns/3.0.0/chartjs-adapter-date-fns.bundle.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chartjs-adapter-date-fns@3.0.0/dist/chartjs-adapter-date-fns.bundle.min.js"></script>
 </head>
 <body>
     <div class="dashboard">
@@ -247,6 +247,15 @@
 
         // Chart initialization
         function initializeCharts() {
+            // Check if Chart.js is loaded
+            if (typeof Chart === 'undefined') {
+                console.error('Chart.js is not loaded. Retrying in 500ms...');
+                setTimeout(initializeCharts, 500);
+                return;
+            }
+
+            console.log('Initializing charts with Chart.js version:', Chart.version);
+
             const chartOptions = {
                 responsive: true,
                 maintainAspectRatio: false,
@@ -559,12 +568,17 @@
             }
         }
 
+
         // Load theme on page load
         document.addEventListener('DOMContentLoaded', function() {
             loadTheme();
             initializeSocket();
-            initializeCharts();
             setupEventListeners();
+            
+            // Initialize charts after a short delay to ensure all scripts are loaded
+            setTimeout(() => {
+                initializeCharts();
+            }, 100);
         });
     </script>
 </body>
