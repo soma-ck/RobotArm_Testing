@@ -1,0 +1,492 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Robot Arm Dashboard</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='dashboard.css') }}">
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.7.4/socket.io.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.0/chart.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/chartjs-adapter-date-fns/3.0.0/chartjs-adapter-date-fns.bundle.min.js"></script>
+</head>
+<body>
+    <div class="dashboard">
+        <!-- Header -->
+        <header class="header">
+            <h1>Robot Arm Test Dashboard</h1>
+            <div class="connection-status">
+                <span id="connection-indicator" class="status-indicator disconnected">●</span>
+                <span id="connection-text">Disconnected</span>
+            </div>
+        </header>
+
+        <!-- Main Grid -->
+        <main class="main-grid">
+            <!-- Control Panel -->
+            <section class="card control-panel">
+                <h2>Control Panel</h2>
+                
+                <div class="control-group">
+                    <h3>Connection</h3>
+                    <button id="connect-btn" class="btn btn-primary">Connect ESP32</button>
+                    <button id="disconnect-btn" class="btn btn-secondary" disabled>Disconnect</button>
+                </div>
+
+                <div class="control-group">
+                    <h3>System Control</h3>
+                    <div class="button-row">
+                        <button id="home-btn" class="btn btn-action" disabled>Home Motor</button>
+                        <button id="stop-btn" class="btn btn-danger" disabled>Emergency Stop</button>
+                    </div>
+                    <div class="input-group">
+                        <label for="angle-input">Move to Angle (°):</label>
+                        <input type="number" id="angle-input" min="0" max="180" step="1" value="90" disabled>
+                        <button id="move-btn" class="btn btn-action" disabled>Move</button>
+                    </div>
+                </div>
+
+                <div class="control-group">
+                    <h3>Data Logging</h3>
+                    <button id="start-log-btn" class="btn btn-success" disabled>Start Logging</button>
+                    <button id="stop-log-btn" class="btn btn-warning" disabled>Stop Logging</button>
+                </div>
+
+                <div class="control-group">
+                    <h3>System Initialization</h3>
+                    <div class="init-inputs">
+                        <input type="text" id="gearbox-input" placeholder="Gearbox (e.g., B)" value="B">
+                        <input type="number" id="arm-length-input" placeholder="Arm Length (mm)" value="150">
+                        <input type="number" id="speed-input" placeholder="Speed" value="1000">
+                        <input type="number" id="accel-input" placeholder="Acceleration" value="500">
+                    </div>
+                    <button id="init-btn" class="btn btn-primary" disabled>Initialize System</button>
+                </div>
+            </section>
+
+            <!-- Status Panel -->
+            <section class="card status-panel">
+                <h2>System Status</h2>
+                <div class="status-grid">
+                    <div class="status-item">
+                        <span class="status-label">Motor Position:</span>
+                        <span id="current-angle" class="status-value">0.0°</span>
+                    </div>
+                    <div class="status-item">
+                        <span class="status-label">Target Position:</span>
+                        <span id="target-angle" class="status-value">0.0°</span>
+                    </div>
+                    <div class="status-item">
+                        <span class="status-label">Current:</span>
+                        <span id="current-amps" class="status-value">0.000A</span>
+                    </div>
+                    <div class="status-item">
+                        <span class="status-label">Weight:</span>
+                        <span id="weight-kg" class="status-value">0.000kg</span>
+                    </div>
+                    <div class="status-item">
+                        <span class="status-label">Force:</span>
+                        <span id="force-n" class="status-value">0.000N</span>
+                    </div>
+                    <div class="status-item">
+                        <span class="status-label">Torque:</span>
+                        <span id="torque-nm" class="status-value">0.000Nm</span>
+                    </div>
+                    <div class="status-item">
+                        <span class="status-label">Motor State:</span>
+                        <span id="motor-state" class="status-value">Unknown</span>
+                    </div>
+                    <div class="status-item">
+                        <span class="status-label">Homed:</span>
+                        <span id="homed-state" class="status-value">No</span>
+                    </div>
+                </div>
+            </section>
+
+            <!-- Position Chart -->
+            <section class="card chart-container">
+                <h2>Motor Position</h2>
+                <canvas id="position-chart"></canvas>
+            </section>
+
+            <!-- Current Chart -->
+            <section class="card chart-container">
+                <h2>Motor Current</h2>
+                <canvas id="current-chart"></canvas>
+            </section>
+
+            <!-- Torque Chart -->
+            <section class="card chart-container">
+                <h2>Torque Measurement</h2>
+                <canvas id="torque-chart"></canvas>
+            </section>
+
+            <!-- Statistics Panel -->
+            <section class="card stats-panel">
+                <h2>Statistics</h2>
+                <div class="stats-grid">
+                    <div class="stat-item">
+                        <span class="stat-label">Connected Since:</span>
+                        <span id="connection-time" class="stat-value">N/A</span>
+                    </div>
+                    <div class="stat-item">
+                        <span class="stat-label">Messages Received:</span>
+                        <span id="messages-received" class="stat-value">0</span>
+                    </div>
+                    <div class="stat-item">
+                        <span class="stat-label">Commands Sent:</span>
+                        <span id="commands-sent" class="stat-value">0</span>
+                    </div>
+                    <div class="stat-item">
+                        <span class="stat-label">Uptime:</span>
+                        <span id="uptime" class="stat-value">0s</span>
+                    </div>
+                </div>
+            </section>
+
+            <!-- Command Log -->
+            <section class="card log-panel">
+                <h2>Command Log</h2>
+                <div id="command-log" class="log-container"></div>
+                <button id="clear-log-btn" class="btn btn-secondary">Clear Log</button>
+            </section>
+        </main>
+    </div>
+
+    <script>
+        // Global variables
+        let socket;
+        let positionChart, currentChart, torqueChart;
+        let isConnected = false;
+        let isStreaming = false;
+
+        // Chart data buffers (keep last 100 points)
+        const maxDataPoints = 100;
+        const chartData = {
+            timestamps: [],
+            currentAngles: [],
+            targetAngles: [],
+            currentAmps: [],
+            torqueValues: []
+        };
+
+        // Initialize when page loads
+        document.addEventListener('DOMContentLoaded', function() {
+            initializeSocket();
+            initializeCharts();
+            setupEventListeners();
+        });
+
+        // Socket.IO initialization
+        function initializeSocket() {
+            socket = io();
+
+            socket.on('connect', function() {
+                console.log('Connected to server');
+                addToLog('Connected to dashboard server', 'info');
+            });
+
+            socket.on('disconnect', function() {
+                console.log('Disconnected from server');
+                addToLog('Disconnected from dashboard server', 'error');
+                updateConnectionStatus(false);
+            });
+
+            socket.on('connection_status', function(data) {
+                updateConnectionStatus(data.connected);
+            });
+
+            socket.on('status_update', function(data) {
+                updateSystemStatus(data);
+            });
+
+            socket.on('data_update', function(data) {
+                updateRealTimeData(data);
+            });
+
+            socket.on('command_response', function(data) {
+                handleCommandResponse(data);
+            });
+
+            socket.on('stats_update', function(data) {
+                updateStatistics(data);
+            });
+
+            socket.on('streaming_status', function(data) {
+                isStreaming = data.streaming;
+                updateStreamingButtons();
+            });
+        }
+
+        // Chart initialization
+        function initializeCharts() {
+            const chartOptions = {
+                responsive: true,
+                maintainAspectRatio: false,
+                animation: false,
+                scales: {
+                    x: {
+                        type: 'time',
+                        time: {
+                            displayFormats: {
+                                second: 'HH:mm:ss'
+                            }
+                        },
+                        ticks: { maxTicksLimit: 10 }
+                    },
+                    y: { beginAtZero: false }
+                },
+                plugins: { legend: { display: true } }
+            };
+
+            // Position Chart
+            positionChart = new Chart(document.getElementById('position-chart'), {
+                type: 'line',
+                data: {
+                    datasets: [
+                        {
+                            label: 'Current Angle',
+                            data: [],
+                            borderColor: '#00ff88',
+                            backgroundColor: 'rgba(0, 255, 136, 0.1)',
+                            tension: 0.1
+                        },
+                        {
+                            label: 'Target Angle',
+                            data: [],
+                            borderColor: '#ffaa00',
+                            backgroundColor: 'rgba(255, 170, 0, 0.1)',
+                            tension: 0.1
+                        }
+                    ]
+                },
+                options: { ...chartOptions, scales: { ...chartOptions.scales, y: { ...chartOptions.scales.y, title: { display: true, text: 'Angle (°)' } } } }
+            });
+
+            // Current Chart
+            currentChart = new Chart(document.getElementById('current-chart'), {
+                type: 'line',
+                data: {
+                    datasets: [{
+                        label: 'Motor Current',
+                        data: [],
+                        borderColor: '#ff4444',
+                        backgroundColor: 'rgba(255, 68, 68, 0.1)',
+                        tension: 0.1
+                    }]
+                },
+                options: { ...chartOptions, scales: { ...chartOptions.scales, y: { ...chartOptions.scales.y, title: { display: true, text: 'Current (A)' } } } }
+            });
+
+            // Torque Chart
+            torqueChart = new Chart(document.getElementById('torque-chart'), {
+                type: 'line',
+                data: {
+                    datasets: [{
+                        label: 'Torque',
+                        data: [],
+                        borderColor: '#4488ff',
+                        backgroundColor: 'rgba(68, 136, 255, 0.1)',
+                        tension: 0.1
+                    }]
+                },
+                options: { ...chartOptions, scales: { ...chartOptions.scales, y: { ...chartOptions.scales.y, title: { display: true, text: 'Torque (Nm)' } } } }
+            });
+        }
+
+        // Event listeners
+        function setupEventListeners() {
+            document.getElementById('connect-btn').onclick = connectESP32;
+            document.getElementById('disconnect-btn').onclick = disconnectESP32;
+            document.getElementById('home-btn').onclick = () => sendCommand('HOME');
+            document.getElementById('stop-btn').onclick = () => sendCommand('STOP');
+            document.getElementById('move-btn').onclick = moveToAngle;
+            document.getElementById('init-btn').onclick = initializeSystem;
+            document.getElementById('start-log-btn').onclick = startLogging;
+            document.getElementById('stop-log-btn').onclick = stopLogging;
+            document.getElementById('clear-log-btn').onclick = clearLog;
+        }
+
+        // Connection functions
+        function connectESP32() {
+            fetch('/api/connect', { method: 'POST' })
+                .then(response => response.json())
+                .then(data => {
+                    if (data.success) {
+                        addToLog('ESP32 connection initiated', 'info');
+                    } else {
+                        addToLog(`Connection failed: ${data.error}`, 'error');
+                    }
+                });
+        }
+
+        function disconnectESP32() {
+            fetch('/api/disconnect', { method: 'POST' })
+                .then(response => response.json())
+                .then(data => {
+                    addToLog('ESP32 disconnected', 'info');
+                });
+        }
+
+        // Command functions
+        function sendCommand(command) {
+            socket.emit('send_command', { command: command });
+        }
+
+        function moveToAngle() {
+            const angle = document.getElementById('angle-input').value;
+            if (angle !== '') {
+                sendCommand(`MOVE:${angle}`);
+            }
+        }
+
+        function initializeSystem() {
+            const gearbox = document.getElementById('gearbox-input').value;
+            const armLength = document.getElementById('arm-length-input').value;
+            const speed = document.getElementById('speed-input').value;
+            const accel = document.getElementById('accel-input').value;
+            
+            if (gearbox && armLength && speed && accel) {
+                sendCommand(`INIT:${gearbox},${armLength},${speed},${accel}`);
+            }
+        }
+
+        function startLogging() {
+            socket.emit('start_streaming');
+        }
+
+        function stopLogging() {
+            socket.emit('stop_streaming');
+        }
+
+        // UI Update functions
+        function updateConnectionStatus(connected) {
+            isConnected = connected;
+            const indicator = document.getElementById('connection-indicator');
+            const text = document.getElementById('connection-text');
+            const buttons = document.querySelectorAll('.btn:not(#connect-btn):not(#disconnect-btn):not(#clear-log-btn)');
+            
+            if (connected) {
+                indicator.className = 'status-indicator connected';
+                text.textContent = 'Connected';
+                document.getElementById('connect-btn').disabled = true;
+                document.getElementById('disconnect-btn').disabled = false;
+                buttons.forEach(btn => btn.disabled = false);
+            } else {
+                indicator.className = 'status-indicator disconnected';
+                text.textContent = 'Disconnected';
+                document.getElementById('connect-btn').disabled = false;
+                document.getElementById('disconnect-btn').disabled = true;
+                buttons.forEach(btn => btn.disabled = true);
+                isStreaming = false;
+                updateStreamingButtons();
+            }
+        }
+
+        function updateStreamingButtons() {
+            document.getElementById('start-log-btn').disabled = !isConnected || isStreaming;
+            document.getElementById('stop-log-btn').disabled = !isConnected || !isStreaming;
+        }
+
+        function updateSystemStatus(data) {
+            if (data.data) {
+                const d = data.data;
+                document.getElementById('current-angle').textContent = `${d.current_angle.toFixed(1)}°`;
+                document.getElementById('target-angle').textContent = `${d.target_angle.toFixed(1)}°`;
+                document.getElementById('current-amps').textContent = `${d.current_amps.toFixed(3)}A`;
+                document.getElementById('weight-kg').textContent = `${d.weight_kg.toFixed(3)}kg`;
+                document.getElementById('force-n').textContent = `${d.force_n.toFixed(3)}N`;
+                document.getElementById('torque-nm').textContent = `${d.torque_nm.toFixed(3)}Nm`;
+                
+                const motorState = d.motor_moving ? 'Moving' : 'Stopped';
+                document.getElementById('motor-state').textContent = motorState;
+                document.getElementById('homed-state').textContent = d.motor_homed ? 'Yes' : 'No';
+            }
+        }
+
+        function updateRealTimeData(data) {
+            const now = new Date();
+            
+            // Add new data point
+            chartData.timestamps.push(now);
+            chartData.currentAngles.push(data.current_angle);
+            chartData.targetAngles.push(data.target_angle);
+            chartData.currentAmps.push(data.current_amps);
+            chartData.torqueValues.push(data.torque_nm);
+            
+            // Keep only last N points
+            if (chartData.timestamps.length > maxDataPoints) {
+                chartData.timestamps.shift();
+                chartData.currentAngles.shift();
+                chartData.targetAngles.shift();
+                chartData.currentAmps.shift();
+                chartData.torqueValues.shift();
+            }
+            
+            // Update charts
+            updateChart(positionChart, [
+                { data: chartData.timestamps.map((t, i) => ({ x: t, y: chartData.currentAngles[i] })) },
+                { data: chartData.timestamps.map((t, i) => ({ x: t, y: chartData.targetAngles[i] })) }
+            ]);
+            
+            updateChart(currentChart, [
+                { data: chartData.timestamps.map((t, i) => ({ x: t, y: chartData.currentAmps[i] })) }
+            ]);
+            
+            updateChart(torqueChart, [
+                { data: chartData.timestamps.map((t, i) => ({ x: t, y: chartData.torqueValues[i] })) }
+            ]);
+            
+            // Update status display
+            updateSystemStatus({ data: data });
+        }
+
+        function updateChart(chart, dataArrays) {
+            dataArrays.forEach((dataArray, index) => {
+                chart.data.datasets[index].data = dataArray.data;
+            });
+            chart.update('none');
+        }
+
+        function updateStatistics(data) {
+            if (data.connection_time) {
+                document.getElementById('connection-time').textContent = data.connection_time;
+            }
+            document.getElementById('messages-received').textContent = data.messages_received || 0;
+            document.getElementById('commands-sent').textContent = data.commands_sent || 0;
+            
+            const uptime = data.uptime_seconds || 0;
+            const hours = Math.floor(uptime / 3600);
+            const minutes = Math.floor((uptime % 3600) / 60);
+            const seconds = uptime % 60;
+            document.getElementById('uptime').textContent = `${hours}h ${minutes}m ${seconds}s`;
+        }
+
+        function handleCommandResponse(data) {
+            const type = data.success ? 'success' : 'error';
+            const message = `${data.command} → ${data.response}`;
+            addToLog(message, type, data.timestamp);
+        }
+
+        function addToLog(message, type = 'info', timestamp = null) {
+            const log = document.getElementById('command-log');
+            const entry = document.createElement('div');
+            entry.className = `log-entry log-${type}`;
+            
+            const time = timestamp || new Date().toLocaleTimeString();
+            entry.innerHTML = `<span class="log-time">[${time}]</span> ${message}`;
+            
+            log.appendChild(entry);
+            log.scrollTop = log.scrollHeight;
+            
+            // Keep only last 100 entries
+            while (log.children.length > 100) {
+                log.removeChild(log.firstChild);
+            }
+        }
+
+        function clearLog() {
+            document.getElementById('command-log').innerHTML = '';
+        }
+    </script>
+</body>
+</html>
