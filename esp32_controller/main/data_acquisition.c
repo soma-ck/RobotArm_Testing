@@ -33,11 +33,15 @@ void data_acquisition_task(void *pvParameters) {
     TickType_t last_reading = xTaskGetTickCount();
     
     while (1) {
-        // Read load cell at 5Hz (200ms interval)
+        // Read load cell at 5Hz (200ms interval) - original timing for HX711 stability
         TickType_t current_time = xTaskGetTickCount();
         if (current_time - last_reading >= pdMS_TO_TICKS(200)) {
             
-            // Check if HX711 is ready
+            // Static variables for debugging and tracking
+            static int not_ready_count = 0;
+            static int debug_counter = 0;
+            
+            // Check if HX711 is ready (no delays - HX711 is timing sensitive!)
             if (hx711_is_ready(&load_cell)) {
                 // Get weight reading (average of 5 samples)
                 float weight_kg = (-1.0) * (hx711_get_units(&load_cell, 5) / 1000.0);
@@ -57,23 +61,23 @@ void data_acquisition_task(void *pvParameters) {
                 // Update shared state
                 update_load_cell_data(weight_kg, force_n, torque_nm);
                 
-                // Log data occasionally for debugging
-                static int log_counter = 0;
-                static int not_ready_count = 0;
-                not_ready_count = 0;  // Reset not ready counter on successful read
+                // Reset not ready counter on successful read
+                not_ready_count = 0;
+                debug_counter = 0;
                 
+                // Log data occasionally for debugging  
+                static int log_counter = 0;
                 if (++log_counter >= 25) {  // Every 5 seconds (25 * 200ms)
                     ESP_LOGI(TAG, "Weight: %.3f kg, Force: %.3f N, Torque: %.3f Nm", 
                             weight_kg, force_n, torque_nm);
                     log_counter = 0;
                 }
                 
+                
             } else {
-                static int not_ready_count = 0;
-                static int debug_counter = 0;
                 not_ready_count++;
                 
-                // Log detailed debug info every 50 "not ready" events (10 seconds)
+                // Log detailed debug info every 50 "not ready" events (10 seconds at 200ms intervals) 
                 if (++debug_counter >= 50) {
                     int dout_level = gpio_get_level(HX711_DT_PIN);
                     int sck_level = gpio_get_level(HX711_SCK_PIN);

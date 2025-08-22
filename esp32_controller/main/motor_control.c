@@ -44,6 +44,11 @@ void motor_control_task(void *pvParameters) {
                     break;
                     
                 case CMD_MOVE_TO_ANGLE:
+                    if (!stepper_is_homed(&stepper)) {
+                        ESP_LOGW(TAG, "Cannot move to angle - motor not homed. Please HOME first.");
+                        set_error("Motor not homed - HOME required");
+                        break;
+                    }
                     if (stepper_move_to_angle(&stepper, cmd.value) == ESP_OK) {
                         if (xSemaphoreTake(g_state_mutex, pdMS_TO_TICKS(10)) == pdTRUE) {
                             g_system_state.target_angle = cmd.value;
@@ -91,7 +96,8 @@ void motor_control_task(void *pvParameters) {
             // Signal events
             static bool was_homed = false;  // Track previous homed state
             if (is_homed && !was_homed) {
-                // Just completed homing
+                // Just completed homing - clear any previous errors
+                clear_error();
                 xEventGroupSetBits(g_event_group, MOTOR_HOMED_BIT);
                 ESP_LOGI(TAG, "Homing completed");
                 was_homed = true;

@@ -49,13 +49,15 @@ esp_err_t serial_protocol_init(void) {
     // Set backward compatibility queue to normal priority
     g_message_queue = g_priority_queues[MSG_PRIORITY_NORMAL];
     
-    g_uart_mutex = xSemaphoreCreateMutex();
     g_sequence_mutex = xSemaphoreCreateMutex();
     
-    if (!g_uart_mutex || !g_sequence_mutex) {
+    if (!g_sequence_mutex) {
         ESP_LOGE(TAG, "Failed to create protocol v2 components");
         return ESP_FAIL;
     }
+    
+    // Note: Using printf for output instead of direct UART to avoid UART0 conflicts
+    ESP_LOGI(TAG, "Using printf() for responses to avoid UART0 conflicts");
     
     ESP_LOGI(TAG, "Serial protocol v%d initialized", PROTOCOL_VERSION);
     return ESP_OK;
@@ -197,8 +199,24 @@ static void process_command(const char* cmd) {
         int arm_length, speed, acc;
         
         if (sscanf(command + 5, "%7[^,],%d,%d,%d", gearbox, &arm_length, &speed, &acc) == 4) {
+            // Update system configuration
             set_test_config(gearbox, arm_length, speed, acc);
-            send_command_response("OK:INITIALIZED", sequence_id);
+            
+            // Send motor commands to update stepper parameters
+            motor_command_t speed_cmd = {.type = CMD_SET_SPEED, .value = (float)speed};
+            motor_command_t accel_cmd = {.type = CMD_SET_ACCELERATION, .value = (float)acc};
+            
+            // Queue the commands to motor control task
+            bool speed_ok = (xQueueSend(g_motor_command_queue, &speed_cmd, pdMS_TO_TICKS(100)) == pdTRUE);
+            bool accel_ok = (xQueueSend(g_motor_command_queue, &accel_cmd, pdMS_TO_TICKS(100)) == pdTRUE);
+            
+            if (speed_ok && accel_ok) {
+                send_command_response("OK:INITIALIZED", sequence_id);
+                ESP_LOGI(TAG, "System initialized with speed=%d, acceleration=%d", speed, acc);
+            } else {
+                send_command_response("ERROR:MOTOR_CONFIG_FAILED", sequence_id);
+                ESP_LOGE(TAG, "Failed to update motor parameters");
+            }
         } else {
             send_command_response("ERROR:INVALID_INIT_FORMAT", sequence_id);
         }
@@ -279,32 +297,28 @@ static void process_command(const char* cmd) {
 
 // Protocol v2 message transmission with priority handling
 static void transmit_message(const protocol_message_t* msg) {
-    if (!msg || !g_uart_mutex) {
+    if (!msg) {
         return;
     }
     
     char formatted_msg[RESP_BUFFER_SIZE];
     
-    if (xSemaphoreTake(g_uart_mutex, pdMS_TO_TICKS(100)) == pdTRUE) {
-        // Format: SEQ:TYPE:PAYLOAD\n
-        if (msg->sequence_id > 0) {
-            snprintf(formatted_msg, sizeof(formatted_msg), "%lu:%d:%s\n", 
-                    msg->sequence_id, msg->type, msg->payload);
-        } else {
-            // Legacy format for backward compatibility
-            snprintf(formatted_msg, sizeof(formatted_msg), "%s\n", msg->payload);
-        }
-        
-        uart_write_bytes(UART_NUM, formatted_msg, strlen(formatted_msg));
-        uart_wait_tx_done(UART_NUM, pdMS_TO_TICKS(100));
-        
-        xSemaphoreGive(g_uart_mutex);
-        
-        ESP_LOGD(TAG, "TX seq:%lu type:%d payload:%s", 
+    // Format: SEQ:TYPE:PAYLOAD (no newline for printf)
+    if (msg->sequence_id > 0) {
+        snprintf(formatted_msg, sizeof(formatted_msg), "%lu:%d:%s", 
                 msg->sequence_id, msg->type, msg->payload);
     } else {
-        ESP_LOGW(TAG, "Failed to acquire UART mutex for seq:%lu", msg->sequence_id);
+        // Legacy format for backward compatibility
+        snprintf(formatted_msg, sizeof(formatted_msg), "%s", msg->payload);
     }
+    
+    // Use printf instead of uart_write_bytes to avoid UART0 conflict
+    // This ensures responses go to the same serial port as console output
+    printf("%s\n", formatted_msg);
+    fflush(stdout);
+    
+    ESP_LOGD(TAG, "TX seq:%lu type:%d payload:%s", 
+            msg->sequence_id, msg->type, msg->payload);
 }
 
 void serial_protocol_task(void *pvParameters) {
@@ -317,7 +331,7 @@ void serial_protocol_task(void *pvParameters) {
     
     while (1) {
         // Handle incoming commands (highest priority)
-        int len = uart_read_bytes(UART_NUM, data, BUF_SIZE - 1, pdMS_TO_TICKS(5));
+        int len = uart_read_bytes(UART_NUM, data, BUF_SIZE - 1, pdMS_TO_TICKS(10));
         
         if (len > 0) {
             data[len] = '\0';
@@ -333,10 +347,13 @@ void serial_protocol_task(void *pvParameters) {
                     cmd_buffer[cmd_pos++] = data[i];
                 }
             }
+            
+            // Yield after processing commands to prevent watchdog trigger
+            taskYIELD();
         }
         
         // Process outgoing messages by priority - check each priority queue in order
-        TickType_t msg_timeout = pdMS_TO_TICKS(1);
+        TickType_t msg_timeout = 0; // Use non-blocking for all priority levels
         bool message_sent = false;
         
         for (int priority = MSG_PRIORITY_CRITICAL; priority <= MSG_PRIORITY_LOW && !message_sent; priority++) {
@@ -344,28 +361,32 @@ void serial_protocol_task(void *pvParameters) {
             if (xQueueReceive(g_priority_queues[priority], &pending_msg, msg_timeout) == pdTRUE) {
                 transmit_message(&pending_msg);
                 message_sent = true;
+                
+                // Yield after transmitting message to prevent watchdog trigger
+                taskYIELD();
             }
-            
-            msg_timeout = 0; // Only wait for first priority level (critical)
         }
         
         // Generate periodic data if logging is enabled (lowest priority)
         bool logging_enabled = false;
-        if (xSemaphoreTake(g_state_mutex, pdMS_TO_TICKS(1)) == pdTRUE) {
+        if (xSemaphoreTake(g_state_mutex, 0) == pdTRUE) { // Non-blocking semaphore take
             logging_enabled = g_system_state.logging_enabled;
             xSemaphoreGive(g_state_mutex);
         }
         
         if (logging_enabled && !message_sent) {
-            // Check for new sensor data
+            // Check for new sensor data (non-blocking)
             EventBits_t bits = xEventGroupGetBits(g_event_group);
             if (bits & DATA_READY_BIT) {
                 xEventGroupClearBits(g_event_group, DATA_READY_BIT);
                 send_data_line();
+                
+                // Yield after data processing to prevent watchdog trigger
+                taskYIELD();
             }
         }
         
-        // Small delay to prevent task starvation
-        vTaskDelay(pdMS_TO_TICKS(2));
+        // Longer delay to ensure IDLE task gets CPU time
+        vTaskDelay(pdMS_TO_TICKS(5));
     }
 }

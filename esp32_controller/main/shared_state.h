@@ -63,6 +63,7 @@ void update_motor_state(float angle, bool homed, bool moving);
 void update_load_cell_data(float weight, float force, float torque);
 void set_test_config(const char* gearbox, int arm_length, int speed, int acc);
 bool is_system_ready(void);
+bool is_system_ready_for_movement(void);
 void set_error(const char* error_msg);
 void clear_error(void);
 

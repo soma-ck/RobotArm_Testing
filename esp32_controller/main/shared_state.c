@@ -79,6 +79,17 @@ void set_test_config(const char* gearbox, int arm_length, int speed, int acc) {
 bool is_system_ready(void) {
     bool ready = false;
     if (xSemaphoreTake(g_state_mutex, pdMS_TO_TICKS(100)) == pdTRUE) {
+        // System is ready for basic operations if subsystems are initialized
+        ready = g_system_state.system_ready;
+        xSemaphoreGive(g_state_mutex);
+    }
+    return ready;
+}
+
+bool is_system_ready_for_movement(void) {
+    bool ready = false;
+    if (xSemaphoreTake(g_state_mutex, pdMS_TO_TICKS(100)) == pdTRUE) {
+        // Movement requires both system ready AND motor homed
         ready = g_system_state.system_ready && g_system_state.motor_homed;
         xSemaphoreGive(g_state_mutex);
     }
