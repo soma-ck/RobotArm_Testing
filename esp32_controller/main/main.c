@@ -172,7 +172,7 @@ void app_main(void)
     xTaskCreatePinnedToCore(
         serial_protocol_task,   // Task function
         "serial_protocol",      // Task name
-        4096,                   // Stack size
+        8192,                   // Stack size (increased for command processing)
         NULL,                   // Parameters
         3,                      // Priority
         NULL,                   // Task handle

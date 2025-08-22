@@ -388,7 +388,7 @@ class DashboardServer:
         self.start_uptime_counter()
         
         try:
-            self.socketio.run(self.app, host=host, port=port, debug=debug)
+            self.socketio.run(self.app, host=host, port=port, debug=debug, allow_unsafe_werkzeug=True)
         except KeyboardInterrupt:
             self.logger.info("Dashboard server interrupted")
         finally:

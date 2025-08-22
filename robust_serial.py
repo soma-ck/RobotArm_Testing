@@ -145,18 +145,35 @@ class RobustSerial:
         try:
             self.logger.info(f"Connecting to {self.port} at {self.baudrate} baud")
             
-            self.serial = serial.Serial(
-                port=self.port,
-                baudrate=self.baudrate,
-                timeout=0.1,  # Non-blocking read timeout
-                write_timeout=1.0,
-                bytesize=serial.EIGHTBITS,
-                parity=serial.PARITY_NONE,
-                stopbits=serial.STOPBITS_ONE,
-                xonxoff=False,
-                rtscts=False,
-                dsrdtr=False
-            )
+            # Try to open port with exclusive access (Posix). Fallback if not supported.
+            try:
+                self.serial = serial.Serial(
+                    port=self.port,
+                    baudrate=self.baudrate,
+                    timeout=0.1,  # Non-blocking read timeout
+                    write_timeout=1.0,
+                    bytesize=serial.EIGHTBITS,
+                    parity=serial.PARITY_NONE,
+                    stopbits=serial.STOPBITS_ONE,
+                    xonxoff=False,
+                    rtscts=False,
+                    dsrdtr=False,
+                    exclusive=True  # prevent other processes from grabbing the port
+                )
+            except TypeError:
+                # Older pyserial without 'exclusive' support
+                self.serial = serial.Serial(
+                    port=self.port,
+                    baudrate=self.baudrate,
+                    timeout=0.1,
+                    write_timeout=1.0,
+                    bytesize=serial.EIGHTBITS,
+                    parity=serial.PARITY_NONE,
+                    stopbits=serial.STOPBITS_ONE,
+                    xonxoff=False,
+                    rtscts=False,
+                    dsrdtr=False
+                )
             
             # Clear buffers
             self.serial.reset_input_buffer()
@@ -352,16 +369,30 @@ class RobustSerial:
         while not self.stop_event.is_set() and self.is_connected:
             try:
                 if self.serial and self.serial.in_waiting > 0:
-                    # Read available data
-                    data = self.serial.read(self.serial.in_waiting).decode('utf-8', errors='ignore')
-                    buffer += data
-                    
-                    # Process complete lines
-                    while '\n' in buffer:
-                        line, buffer = buffer.split('\n', 1)
-                        line = line.strip()
-                        if line:
-                            self._process_line(line)
+                    # Read available data only when it exists
+                    data = self.serial.read(self.serial.in_waiting)
+                    if data:
+                        text = data.decode('utf-8', errors='ignore')
+                        buffer += text
+                        
+                        # Process complete lines (handle both \n and \r terminators)
+                        while True:
+                            idx_n = buffer.find('\n')
+                            idx_r = buffer.find('\r')
+                            idx = -1
+                            if idx_n == -1 and idx_r == -1:
+                                break
+                            elif idx_n == -1:
+                                idx = idx_r
+                            elif idx_r == -1:
+                                idx = idx_n
+                            else:
+                                idx = min(idx_n, idx_r)
+                            line = buffer[:idx]
+                            buffer = buffer[idx+1:]
+                            line = line.strip()
+                            if line:
+                                self._process_line(line)
                 
                 time.sleep(0.001)  # 1ms polling
                 
@@ -375,47 +406,84 @@ class RobustSerial:
         """Process a complete line from ESP32"""
         try:
             self.logger.debug(f"RX: {line}")
-            
-            # Try to parse protocol v2 format: SEQ:TYPE:PAYLOAD
-            match = re.match(r'^(\d+):(\d+):(.*)$', line)
-            if match:
-                sequence_id = int(match.group(1))
-                message_type = MessageType(int(match.group(2)))
-                payload = match.group(3)
-            else:
-                # Legacy format - no sequence ID
-                sequence_id = 0
-                payload = line
-                
-                # Guess message type from content
-                if line.startswith(('OK:', 'ERROR:')):
+
+            # First, extract any protocol v2 tokens anywhere in the line (handles noisy prefixes)
+            v2_matches = list(re.finditer(r"(\d+):([0-3]):([^\r\n]+)", line))
+            if v2_matches:
+                for m in v2_matches:
+                    try:
+                        sequence_id = int(m.group(1))
+                        message_type = MessageType(int(m.group(2)))
+                        payload = m.group(3).strip()
+
+                        message = SerialMessage(
+                            sequence_id=sequence_id,
+                            message_type=message_type,
+                            payload=payload,
+                            timestamp=time.time(),
+                            raw_line=line
+                        )
+
+                        # If STATUS arrives with a matching sequence, treat it as a command response too
+                        if message_type == MessageType.STATUS:
+                            with self.command_lock:
+                                if sequence_id in self.pending_commands:
+                                    self._handle_command_response(message)
+                                    # Also forward to status callback below
+                                    self._handle_status_message(message)
+                                    continue
+
+                        # Route message based on type
+                        if message_type == MessageType.COMMAND_RESPONSE:
+                            self._handle_command_response(message)
+                        elif message_type == MessageType.DATA_STREAM:
+                            self._handle_data_message(message)
+                            self.stats['data_messages'] += 1
+                        elif message_type == MessageType.STATUS:
+                            self._handle_status_message(message)
+                        elif message_type == MessageType.ERROR:
+                            self._handle_error_message(message)
+                    except Exception as e:
+                        self.logger.error(f"Failed to process embedded v2 token in line '{line}': {e}")
+                        self.stats['parse_errors'] += 1
+                return  # Done processing this line after handling all v2 tokens
+
+            # No v2 tokens found; try legacy tokens anywhere in line (OK:/ERROR:/STATUS:)
+            legacy_match = re.search(r"(OK:[^\r\n]+|ERROR:[^\r\n]+|STATUS:[^\r\n]+)", line)
+            if legacy_match:
+                payload = legacy_match.group(1).strip()
+                if payload.startswith('OK:') or payload.startswith('ERROR:'):
                     message_type = MessageType.COMMAND_RESPONSE
-                elif line.startswith('STATUS:'):
+                elif payload.startswith('STATUS:'):
                     message_type = MessageType.STATUS
-                elif ',' in line and any(char.isdigit() or char == '.' for char in line):
-                    message_type = MessageType.DATA_STREAM
                 else:
                     message_type = MessageType.ERROR
-            
-            message = SerialMessage(
-                sequence_id=sequence_id,
-                message_type=message_type,
-                payload=payload,
-                timestamp=time.time(),
-                raw_line=line
-            )
-            
-            # Route message based on type
-            if message_type == MessageType.COMMAND_RESPONSE:
-                self._handle_command_response(message)
-            elif message_type == MessageType.DATA_STREAM:
-                self._handle_data_message(message)
-                self.stats['data_messages'] += 1
-            elif message_type == MessageType.STATUS:
-                self._handle_status_message(message)
-            elif message_type == MessageType.ERROR:
-                self._handle_error_message(message)
-                
+
+                message = SerialMessage(
+                    sequence_id=0,
+                    message_type=message_type,
+                    payload=payload,
+                    timestamp=time.time(),
+                    raw_line=line
+                )
+
+                if message_type == MessageType.COMMAND_RESPONSE:
+                    self._handle_command_response(message)
+                elif message_type == MessageType.STATUS:
+                    # If exactly one command is pending, heuristically satisfy it
+                    with self.command_lock:
+                        if len(self.pending_commands) == 1:
+                            seq = next(iter(self.pending_commands))
+                            message.sequence_id = seq
+                            self._handle_command_response(message)
+                        self._handle_status_message(message)
+                else:
+                    self._handle_error_message(message)
+                return
+
+            # If we reach here, it's not a recognizable protocol message; ignore silently
+            # to avoid spamming logs with ESP-IDF informational lines.
+
         except Exception as e:
             self.logger.error(f"Failed to process line '{line}': {e}")
             self.stats['parse_errors'] += 1
@@ -426,19 +494,26 @@ class RobustSerial:
         
         with self.command_lock:
             if sequence_id in self.pending_commands:
-                # Determine success/failure - treat both OK: and STATUS: as success
-                is_ok_response = message.payload.startswith('OK:')
-                is_status_response = message.payload.startswith('STATUS:')
-                success = is_ok_response or is_status_response
-                
-                if is_ok_response:
-                    response = message.payload[3:]  # Strip 'OK:' prefix
-                elif is_status_response:
-                    response = message.payload      # Keep full STATUS response
-                else:
+                # For protocol v2, MessageType.COMMAND_RESPONSE (type 0) is always success
+                # Legacy protocol uses OK:/ERROR:/STATUS: prefixes
+                if message.message_type == MessageType.COMMAND_RESPONSE:
+                    success = True
                     response = message.payload
+                    error = None
+                else:
+                    # Legacy protocol handling
+                    is_ok_response = message.payload.startswith('OK:')
+                    is_status_response = message.payload.startswith('STATUS:')
+                    success = is_ok_response or is_status_response
                     
-                error = None if success else message.payload
+                    if is_ok_response:
+                        response = message.payload[3:]  # Strip 'OK:' prefix
+                    elif is_status_response:
+                        response = message.payload      # Keep full STATUS response
+                    else:
+                        response = message.payload
+                        
+                    error = None if success else message.payload
                 
                 # Store result
                 self.command_responses[sequence_id] = CommandResult(

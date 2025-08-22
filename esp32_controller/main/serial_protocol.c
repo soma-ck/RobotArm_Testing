@@ -9,6 +9,7 @@
 #include "freertos/task.h"
 #include "freertos/queue.h"
 #include "freertos/semphr.h"
+#include "data_acquisition.h"
 
 static const char *TAG = "SERIAL_PROTOCOL";
 
@@ -19,7 +20,6 @@ static const char *TAG = "SERIAL_PROTOCOL";
 static QueueHandle_t g_priority_queues[4] = {NULL}; // Critical, High, Normal, Low
 QueueHandle_t g_message_queue = NULL; // Kept for backward compatibility, maps to normal priority
 static uint32_t g_sequence_counter = 1;
-static SemaphoreHandle_t g_uart_mutex = NULL;
 static SemaphoreHandle_t g_sequence_mutex = NULL;
 
 esp_err_t serial_protocol_init(void) {
@@ -163,8 +163,7 @@ void send_status(void) {
     
     if (xSemaphoreTake(g_state_mutex, pdMS_TO_TICKS(10)) == pdTRUE) {
         snprintf(buffer, sizeof(buffer),
-                "%s:ANGLE:%.1f,HOMED:%s,MOVING:%s,READY:%s",
-                RESP_STATUS,
+                "ANGLE:%.1f,HOMED:%s,MOVING:%s,READY:%s",
                 g_system_state.current_angle,
                 g_system_state.motor_homed ? "YES" : "NO",
                 g_system_state.motor_moving ? "YES" : "NO",
@@ -254,8 +253,7 @@ static void process_command(const char* cmd) {
         
         if (xSemaphoreTake(g_state_mutex, pdMS_TO_TICKS(10)) == pdTRUE) {
             snprintf(buffer, sizeof(buffer),
-                    "%s:ANGLE:%.1f,HOMED:%s,MOVING:%s,READY:%s",
-                    RESP_STATUS,
+                    "ANGLE:%.1f,HOMED:%s,MOVING:%s,READY:%s",
                     g_system_state.current_angle,
                     g_system_state.motor_homed ? "YES" : "NO",
                     g_system_state.motor_moving ? "YES" : "NO",
@@ -263,8 +261,6 @@ static void process_command(const char* cmd) {
             xSemaphoreGive(g_state_mutex);
             
             send_command_response(buffer, sequence_id);
-            // Optionally also send as status stream message
-            queue_status_message(buffer);
         } else {
             send_command_response("ERROR:STATUS_UNAVAILABLE", sequence_id);
         }
@@ -288,6 +284,82 @@ static void process_command(const char* cmd) {
             send_command_response("OK:READY", sequence_id);
         } else {
             send_command_response("ERROR:NOT_READY", sequence_id);
+        }
+    }
+    // ===== HX711 control commands =====
+    else if (strncmp(command, "TARE", 4) == 0) {
+        uint32_t times = 10;
+        const char *p = strchr(command, ':');
+        if (p) sscanf(p+1, "%lu", &times);
+        esp_err_t r = daq_load_cell_tare((uint8_t)times);
+        if (r == ESP_OK) send_command_response("OK:TARED", sequence_id);
+        else send_command_response("ERROR:TARE_FAILED", sequence_id);
+    }
+    else if (strncmp(command, "SET_SCALE:", 10) == 0) {
+        float scale;
+        if (sscanf(command + 10, "%f", &scale) == 1) {
+            if (daq_load_cell_set_scale(scale) == ESP_OK) send_command_response("OK:SCALE_SET", sequence_id);
+            else send_command_response("ERROR:SCALE_FAILED", sequence_id);
+        } else {
+            send_command_response("ERROR:INVALID_SCALE", sequence_id);
+        }
+    }
+    else if (strncmp(command, "SET_OFFSET:", 11) == 0) {
+        long offset;
+        if (sscanf(command + 11, "%ld", &offset) == 1) {
+            if (daq_load_cell_set_offset(offset) == ESP_OK) send_command_response("OK:OFFSET_SET", sequence_id);
+            else send_command_response("ERROR:OFFSET_FAILED", sequence_id);
+        } else {
+            send_command_response("ERROR:INVALID_OFFSET", sequence_id);
+        }
+    }
+    else if (strncmp(command, "SET_GAIN:", 9) == 0) {
+        int gp;
+        if (sscanf(command + 9, "%d", &gp) == 1 && (gp==1||gp==2||gp==3)) {
+            if (daq_load_cell_set_gain((uint8_t)gp) == ESP_OK) send_command_response("OK:GAIN_SET", sequence_id);
+            else send_command_response("ERROR:GAIN_FAILED", sequence_id);
+        } else {
+            send_command_response("ERROR:INVALID_GAIN", sequence_id);
+        }
+    }
+    else if (strncmp(command, "READ_RAW", 8) == 0) {
+        long raw;
+        if (daq_load_cell_get_raw_average(3, &raw) == ESP_OK) {
+            char buf[64];
+            snprintf(buf, sizeof(buf), "OK:RAW:%ld", raw);
+            send_command_response(buf, sequence_id);
+        } else {
+            send_command_response("ERROR:READ_RAW_FAILED", sequence_id);
+        }
+    }
+    else if (strncmp(command, "READ_UNITS", 10) == 0) {
+        float units;
+        if (daq_load_cell_get_units(3, &units) == ESP_OK) {
+            char buf[64];
+            snprintf(buf, sizeof(buf), "OK:UNITS:%.6f", units);
+            send_command_response(buf, sequence_id);
+        } else {
+            send_command_response("ERROR:READ_UNITS_FAILED", sequence_id);
+        }
+    }
+    else if (strcmp(command, "HX_STATUS") == 0) {
+        char buf[96];
+        if (daq_load_cell_get_status(buf, sizeof(buf)) == ESP_OK) {
+            char out[128];
+            snprintf(out, sizeof(out), "OK:%s", buf);
+            send_command_response(out, sequence_id);
+        } else {
+            send_command_response("ERROR:HX_STATUS_FAILED", sequence_id);
+        }
+    }
+    else if (strcmp(command, "HX_PARAMS") == 0) {
+        long off; float sc; uint8_t gp;
+        if (daq_load_cell_get_params(&off, &sc, &gp) == ESP_OK) {
+            char out[128];
+            snprintf(out, sizeof(out), "OK:OFFSET:%ld,SCALE:%.6f,GAIN:%u", off, sc, gp);
+            send_command_response(out, sequence_id);
+        } else {
+            send_command_response("ERROR:HX_PARAMS_FAILED", sequence_id);
         }
     }
     else {
@@ -367,7 +439,7 @@ void serial_protocol_task(void *pvParameters) {
             }
         }
         
-        // Generate periodic data if logging is enabled (lowest priority)
+        // Generate periodic data ONLY if logging is explicitly enabled (lowest priority)
         bool logging_enabled = false;
         if (xSemaphoreTake(g_state_mutex, 0) == pdTRUE) { // Non-blocking semaphore take
             logging_enabled = g_system_state.logging_enabled;
@@ -383,6 +455,12 @@ void serial_protocol_task(void *pvParameters) {
                 
                 // Yield after data processing to prevent watchdog trigger
                 taskYIELD();
+            }
+        } else {
+            // Clear DATA_READY_BIT even when logging is disabled to prevent accumulation
+            EventBits_t bits = xEventGroupGetBits(g_event_group);
+            if (bits & DATA_READY_BIT) {
+                xEventGroupClearBits(g_event_group, DATA_READY_BIT);
             }
         }
         
