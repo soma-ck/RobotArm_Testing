@@ -58,6 +58,13 @@ class SimpleDashboard:
             'system_ready': False
         }
         
+        # Asynchronous current measurement
+        self.current_measurement_thread: Optional[threading.Thread] = None
+        self.current_measurement_running = False
+        self.cached_current = 0.0
+        self.current_measurement_lock = threading.Lock()
+        self.last_current_measurement_time = 0
+        
         # Statistics
         self.stats = {
             'connection_time': None,
@@ -148,13 +155,29 @@ class SimpleDashboard:
             if self.power_supply_connected and self.power_supply:
                 device_info = self.power_supply.get_device_info()
                 stats = self.power_supply.get_stats()
+                
+                # Add current measurement status
+                with self.current_measurement_lock:
+                    current_status = {
+                        'cached_current': self.cached_current,
+                        'last_measurement_time': self.last_current_measurement_time,
+                        'measurement_age_seconds': time.time() - self.last_current_measurement_time if self.last_current_measurement_time else None,
+                        'measurement_thread_running': self.current_measurement_running
+                    }
+                
                 return jsonify({
                     'connected': True,
                     'device_info': device_info,
-                    'stats': stats
+                    'stats': stats,
+                    'current_status': current_status,
+                    'health_status': self.get_power_supply_health_status()
                 })
             else:
-                return jsonify({'connected': False})
+                return jsonify({
+                    'connected': False,
+                    'error': 'Power supply not connected',
+                    'health_status': self.get_power_supply_health_status()
+                })
         
         @self.app.route('/api/command', methods=['POST'])
         def api_command():
@@ -283,6 +306,15 @@ class SimpleDashboard:
             
             self.logger.info("Robot connected successfully")
             
+            # Auto-connect to power supply if enabled
+            if self.rigol_config.get('enabled', False):
+                self.logger.info("Auto-connecting to power supply...")
+                ps_success = self.connect_power_supply()
+                if ps_success:
+                    self.logger.info("Power supply auto-connected successfully")
+                else:
+                    self.logger.warning("Power supply auto-connection failed")
+            
             # Emit connection status to all clients
             self.socketio.emit('connection_status', {
                 'connected': True,
@@ -307,7 +339,10 @@ class SimpleDashboard:
                 self.disconnect_power_supply()
             
             self.logger.info("Connecting to Rigol power supply...")
-            self.power_supply = RigolPowerSupply(timeout=self.rigol_config.get('timeout', 5.0))
+            self.power_supply = RigolPowerSupply(
+                timeout=self.rigol_config.get('timeout', 5.0),
+                config=self.rigol_config
+            )
             
             if not self.power_supply.connect():
                 self.logger.error("Failed to connect to Rigol power supply")
@@ -319,6 +354,9 @@ class SimpleDashboard:
             self.logger.info(f"Connected to: {device_info.get('manufacturer', '')} {device_info.get('model', '')}")
             
             self.power_supply_connected = True
+            
+            # Start asynchronous current measurement thread
+            self.start_current_measurement_thread()
             
             # Emit connection status to all clients
             self.socketio.emit('power_supply_status', {
@@ -338,6 +376,9 @@ class SimpleDashboard:
     
     def disconnect_power_supply(self):
         """Disconnect from power supply"""
+        # Stop current measurement thread
+        self.stop_current_measurement_thread()
+        
         if self.power_supply:
             self.power_supply.disconnect()
             self.power_supply = None
@@ -345,19 +386,217 @@ class SimpleDashboard:
         self.power_supply_connected = False
         self.logger.info("Power supply disconnected")
         
+        # Reset cached current
+        with self.current_measurement_lock:
+            self.cached_current = 0.0
+        
         # Emit disconnection status to all clients
         self.socketio.emit('power_supply_status', {
             'connected': False,
             'message': 'Power supply disconnected'
         })
     
-    def measure_current(self) -> float:
-        """Measure current from power supply"""
-        if not self.power_supply_connected or not self.power_supply:
-            return 0.0
+    def start_current_measurement_thread(self):
+        """Start background thread for current measurements"""
+        if self.current_measurement_thread and self.current_measurement_thread.is_alive():
+            return  # Thread already running
         
-        channel = self.rigol_config.get('channel', 1)
-        return self.power_supply.measure_current(channel)
+        self.current_measurement_running = True
+        self.current_measurement_thread = threading.Thread(
+            target=self._current_measurement_loop,
+            daemon=True,
+            name="CurrentMeasurement"
+        )
+        self.current_measurement_thread.start()
+        self.logger.info("Started asynchronous current measurement thread")
+    
+    def stop_current_measurement_thread(self):
+        """Stop background current measurement thread"""
+        self.current_measurement_running = False
+        
+        if self.current_measurement_thread and self.current_measurement_thread.is_alive():
+            self.logger.info("Stopping current measurement thread...")
+            self.current_measurement_thread.join(timeout=3.0)
+            if self.current_measurement_thread.is_alive():
+                self.logger.warning("Current measurement thread did not stop gracefully")
+            else:
+                self.logger.info("Current measurement thread stopped")
+        
+        self.current_measurement_thread = None
+    
+    def _current_measurement_loop(self):
+        """Background loop for current measurements"""
+        self.logger.info("Current measurement loop started")
+        measurement_interval = self.rigol_config.get('measurement_interval', 0.5)  # Configurable measurement rate
+        health_check_interval = 30.0  # Check health every 30 seconds
+        last_health_check = 0
+        
+        while self.current_measurement_running:
+            try:
+                if self.power_supply_connected and self.power_supply:
+                    channel = self.rigol_config.get('channel', 1)
+                    current = self.power_supply.measure_current(channel)
+                    
+                    # Update cached value thread-safely
+                    with self.current_measurement_lock:
+                        self.cached_current = current
+                        self.last_current_measurement_time = time.time()
+                    
+                    # Log occasionally to avoid spam
+                    if time.time() - getattr(self, '_last_current_log_time', 0) > 5.0:
+                        self.logger.debug(f"Current measurement updated: {current:.6f}A")
+                        self._last_current_log_time = time.time()
+                
+                else:
+                    # Not connected, reset cached current
+                    with self.current_measurement_lock:
+                        self.cached_current = 0.0
+                
+                # Periodic health check and auto-reconnection
+                if time.time() - last_health_check > health_check_interval:
+                    try:
+                        health = self.get_power_supply_health_status()
+                        
+                        # Emit health status periodically
+                        self.socketio.emit('power_supply_health', health)
+                        
+                        # Log health issues
+                        if health['status'] != 'healthy' and health['connection_issues']:
+                            self.logger.warning(f"Power supply health: {health['message']}")
+                        
+                        # Attempt reconnection if needed (with configurable cooldown)
+                        cooldown = self.rigol_config.get('reconnection_cooldown', 60)
+                        if (hasattr(self, '_last_reconnection_attempt') and 
+                            time.time() - self._last_reconnection_attempt < cooldown):
+                            # Skip reconnection if attempted recently
+                            pass
+                        else:
+                            reconnection_attempted = self.attempt_power_supply_reconnection()
+                            if reconnection_attempted:
+                                self._last_reconnection_attempt = time.time()
+                        
+                    except Exception as e:
+                        self.logger.error(f"Error during health check: {e}")
+                    
+                    last_health_check = time.time()
+                
+                # Sleep with checking for stop condition
+                sleep_time = 0.0
+                while sleep_time < measurement_interval and self.current_measurement_running:
+                    time.sleep(0.1)
+                    sleep_time += 0.1
+                    
+            except Exception as e:
+                self.logger.error(f"Error in current measurement loop: {e}")
+                with self.current_measurement_lock:
+                    self.cached_current = 0.0
+                time.sleep(1.0)  # Wait longer on error
+        
+        self.logger.info("Current measurement loop ended")
+    
+    def measure_current(self) -> float:
+        """Get cached current measurement (non-blocking)"""
+        with self.current_measurement_lock:
+            # Check if measurement is recent (within last 2 seconds)
+            if (time.time() - self.last_current_measurement_time) > 2.0:
+                # Measurement is stale, log warning occasionally
+                if time.time() - getattr(self, '_last_stale_warning', 0) > 10.0:
+                    self.logger.warning("Current measurement is stale, check power supply connection")
+                    self._last_stale_warning = time.time()
+                
+            return self.cached_current
+    
+    def get_power_supply_health_status(self) -> Dict[str, Any]:
+        """Get power supply connection health status"""
+        if not self.power_supply:
+            return {
+                'status': 'disconnected',
+                'message': 'Power supply not configured',
+                'connection_issues': []
+            }
+        
+        health_info = self.power_supply.get_device_info().get('connection_health', {})
+        stats = self.power_supply.get_stats()
+        
+        issues = []
+        status = 'healthy'
+        
+        # Check for connection issues
+        if not self.power_supply_connected:
+            status = 'disconnected'
+            issues.append('Power supply not connected')
+        elif health_info.get('consecutive_failures', 0) > 0:
+            failures = health_info['consecutive_failures']
+            if failures >= 5:
+                status = 'critical'
+                issues.append(f'Critical: {failures} consecutive measurement failures')
+            elif failures >= 3:
+                status = 'warning'
+                issues.append(f'Warning: {failures} consecutive measurement failures')
+            else:
+                status = 'degraded'
+                issues.append(f'{failures} recent measurement failures')
+        
+        # Check measurement staleness
+        with self.current_measurement_lock:
+            if self.last_current_measurement_time > 0:
+                age = time.time() - self.last_current_measurement_time
+                if age > 5.0:
+                    status = 'warning' if status == 'healthy' else status
+                    issues.append(f'Measurements stale ({age:.1f}s old)')
+        
+        # Check if measurement thread is running when it should be
+        if self.power_supply_connected and not self.current_measurement_running:
+            status = 'warning' if status == 'healthy' else status
+            issues.append('Current measurement thread not running')
+        
+        return {
+            'status': status,
+            'message': f"Status: {status}" + (f" - {', '.join(issues)}" if issues else ""),
+            'connection_issues': issues,
+            'consecutive_failures': health_info.get('consecutive_failures', 0),
+            'total_errors': stats.get('errors', 0),
+            'measurement_age_seconds': time.time() - self.last_current_measurement_time if self.last_current_measurement_time else None
+        }
+    
+    def attempt_power_supply_reconnection(self) -> bool:
+        """Attempt to reconnect to power supply if needed"""
+        if not self.rigol_config.get('enabled', False):
+            return False
+        
+        # Check if auto-reconnect is disabled
+        if not self.rigol_config.get('auto_reconnect', True):
+            return False
+        
+        health = self.get_power_supply_health_status()
+        
+        # Only attempt reconnection if in critical state or disconnected
+        if health['status'] in ['critical', 'disconnected']:
+            self.logger.info("Attempting power supply reconnection due to poor health")
+            
+            try:
+                # Disconnect and reconnect
+                self.disconnect_power_supply()
+                time.sleep(1.0)  # Brief delay
+                success = self.connect_power_supply()
+                
+                if success:
+                    self.logger.info("Power supply reconnection successful")
+                    self.socketio.emit('power_supply_status', {
+                        'connected': True,
+                        'message': 'Power supply automatically reconnected',
+                        'auto_reconnected': True
+                    })
+                else:
+                    self.logger.error("Power supply reconnection failed")
+                
+                return success
+                
+            except Exception as e:
+                self.logger.error(f"Error during power supply reconnection: {e}")
+                return False
+        
+        return False  # No reconnection needed
     
     def disconnect_robot(self):
         """Disconnect from robot"""
@@ -405,7 +644,7 @@ class SimpleDashboard:
         if data.get('type') == 'data':
             self.logger.info(f"DASHBOARD RECEIVED DATA: weight={data.get('weight_kg', 'N/A')}kg, angle={data.get('current_angle', 'N/A')}°")
             
-            # Measure current if power supply is connected
+            # Get cached current measurement (non-blocking)
             current_measurement = self.measure_current()
             
             # Update current data
@@ -549,6 +788,9 @@ class SimpleDashboard:
                 self.disconnect_robot()
             if self.power_supply_connected:
                 self.disconnect_power_supply()
+            
+            # Ensure current measurement thread is stopped
+            self.stop_current_measurement_thread()
 
 
 def create_simple_dashboard_template():

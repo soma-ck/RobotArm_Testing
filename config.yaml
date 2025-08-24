@@ -11,7 +11,24 @@ test_parameters:
 serial_config:
   esp32_port: "/dev/ttyUSB0"  # Adjust for your system
   esp32_baudrate: 115200
-  # VISA instrument will be auto-detected (uses first available instrument)
+
+rigol_config:
+  enabled: true  # Set to false to disable Rigol power supply integration
+  timeout: 5.0  # VISA communication timeout in seconds
+  channel: 1  # Channel to measure current from (for multi-channel devices)
+  measurement_interval: 0.5  # Seconds between current measurements (2Hz)
+  auto_reconnect: true  # Enable automatic reconnection on failures
+  reconnection_cooldown: 60  # Seconds to wait between reconnection attempts
+  max_consecutive_failures: 5  # Mark as disconnected after this many failures
+  
+  # Power supply output configuration
+  output_voltage: 36.0  # Output voltage in volts (36V for your setup)
+  current_limit: 4.0    # Current limit in amps (4A max for your setup)
+  enable_output: true   # Automatically enable output when connecting
+  
+  # Specific device settings (uncomment to override auto-detection)
+  # force_single_channel: true  # Force single-channel SCPI commands
+  # resource_pattern: "USB0::6833::*::INSTR"  # Specific VISA resource pattern
   
 data_collection:
   current_threshold: 0.5  # A

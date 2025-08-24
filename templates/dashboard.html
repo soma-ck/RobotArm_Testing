@@ -121,6 +121,14 @@
                         <span class="status-label">Homed:</span>
                         <span id="homed-state" class="status-value">No</span>
                     </div>
+                    <div class="status-item">
+                        <span class="status-label">Power Supply:</span>
+                        <span id="power-supply-status" class="status-value power-supply-disconnected">Disconnected</span>
+                    </div>
+                    <div class="status-item">
+                        <span class="status-label">PS Health:</span>
+                        <span id="power-supply-health" class="status-value health-unknown">Unknown</span>
+                    </div>
                 </div>
             </section>
 
@@ -242,6 +250,14 @@
             socket.on('streaming_status', function(data) {
                 isStreaming = data.streaming;
                 updateStreamingButtons();
+            });
+
+            socket.on('power_supply_status', function(data) {
+                updatePowerSupplyStatus(data);
+            });
+
+            socket.on('power_supply_health', function(data) {
+                updatePowerSupplyHealth(data);
             });
         }
 
@@ -437,6 +453,61 @@
                 const motorState = d.motor_moving ? 'Moving' : 'Stopped';
                 document.getElementById('motor-state').textContent = motorState;
                 document.getElementById('homed-state').textContent = d.motor_homed ? 'Yes' : 'No';
+            }
+        }
+
+        function updatePowerSupplyStatus(data) {
+            const statusElement = document.getElementById('power-supply-status');
+            if (!statusElement) return;
+
+            // Remove existing status classes
+            statusElement.className = statusElement.className.replace(/power-supply-\w+/g, '');
+            
+            if (data.connected) {
+                statusElement.textContent = 'Connected';
+                statusElement.classList.add('power-supply-connected');
+                
+                if (data.device_info && data.device_info.model) {
+                    statusElement.title = `${data.device_info.manufacturer || 'Rigol'} ${data.device_info.model}`;
+                }
+                
+                if (data.auto_reconnected) {
+                    addToLog('Power supply automatically reconnected', 'success');
+                }
+            } else {
+                statusElement.textContent = 'Disconnected';
+                statusElement.classList.add('power-supply-disconnected');
+                statusElement.title = data.error || 'Power supply not connected';
+            }
+
+            if (data.message) {
+                addToLog(`Power Supply: ${data.message}`, data.connected ? 'info' : 'warning');
+            }
+        }
+
+        function updatePowerSupplyHealth(data) {
+            const healthElement = document.getElementById('power-supply-health');
+            if (!healthElement) return;
+
+            // Remove existing health classes
+            healthElement.className = healthElement.className.replace(/health-\w+/g, '');
+            
+            const statusColors = {
+                'healthy': 'health-good',
+                'degraded': 'health-warning', 
+                'warning': 'health-warning',
+                'critical': 'health-critical',
+                'disconnected': 'health-disconnected'
+            };
+
+            const statusClass = statusColors[data.status] || 'health-unknown';
+            healthElement.classList.add(statusClass);
+            healthElement.textContent = data.status.charAt(0).toUpperCase() + data.status.slice(1);
+            healthElement.title = data.message || `Health status: ${data.status}`;
+
+            // Log health issues
+            if (data.status !== 'healthy' && data.connection_issues && data.connection_issues.length > 0) {
+                addToLog(`Power Supply Health: ${data.message}`, 'warning');
             }
         }
 

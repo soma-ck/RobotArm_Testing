@@ -403,6 +403,37 @@ input:disabled {
     font-family: 'SF Mono', Consolas, 'Liberation Mono', Menlo, monospace;
 }
 
+/* Power Supply Status Styles */
+.power-supply-connected {
+    color: var(--success) !important;
+}
+
+.power-supply-disconnected {
+    color: var(--error) !important;
+}
+
+/* Power Supply Health Status Styles */
+.health-good {
+    color: var(--success) !important;
+}
+
+.health-warning {
+    color: var(--warning) !important;
+}
+
+.health-critical {
+    color: var(--error) !important;
+}
+
+.health-disconnected {
+    color: var(--accent) !important;
+}
+
+.health-unknown {
+    color: var(--accent) !important;
+    opacity: 0.6;
+}
+
 /* Statistics panel */
 .stats-grid {
     display: grid;
