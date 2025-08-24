@@ -1,0 +1,15 @@
+# Rigol DP811 (Rigol vendor 0x1AB1) udev rules for USB access via pyvisa-py
+# Usage:
+# 1) Copy this file to /etc/udev/rules.d/99-rigol.rules
+# 2) Reload rules: sudo udevadm control --reload-rules && sudo udevadm trigger
+# 3) Unplug/replug the DP811
+
+# Generic: allow all Rigol USB devices for all users
+SUBSYSTEM=="usb", ATTR{idVendor}=="1ab1", MODE="0666"
+
+# Optional: restrict to DP8xx supply family (product id example 0x0e11 for DP811)
+# Uncomment if you prefer to target only DP811/DP8xx.
+# SUBSYSTEM=="usb", ATTR{idVendor}=="1ab1", ATTR{idProduct}=="0e11", MODE="0666"
+
+# Also ensure USBTMC character devices are readable/writable
+SUBSYSTEM=="usbtmc", MODE="0666"

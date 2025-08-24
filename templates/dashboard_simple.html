@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Robot Arm Dashboard - Simple</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.7.2/socket.io.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <style>
+        body { font-family: Arial, sans-serif; margin: 20px; background: #f5f5f5; }
+        .container { max-width: 1200px; margin: 0 auto; }
+        .card { background: white; padding: 20px; margin: 10px 0; border-radius: 8px; box-shadow: 0 2px 4px rgba(0,0,0,0.1); }
+        .status-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 15px; }
+        .status-item { text-align: center; padding: 15px; border-radius: 8px; }
+        .status-connected { background: #d4edda; color: #155724; }
+        .status-disconnected { background: #f8d7da; color: #721c24; }
+        .controls { display: flex; gap: 10px; flex-wrap: wrap; }
+        button { padding: 10px 20px; border: none; border-radius: 4px; cursor: pointer; }
+        .btn-primary { background: #007bff; color: white; }
+        .btn-success { background: #28a745; color: white; }
+        .btn-warning { background: #ffc107; color: #212529; }
+        .btn-danger { background: #dc3545; color: white; }
+        input { padding: 8px; border: 1px solid #ccc; border-radius: 4px; margin: 0 5px; }
+        .data-display { font-family: monospace; font-size: 14px; }
+        #log { height: 200px; overflow-y: auto; background: #f8f9fa; padding: 10px; border: 1px solid #ddd; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>Robot Arm Dashboard - Simple</h1>
+        
+        <!-- Connection Status -->
+        <div class="card">
+            <h2>Connection Status</h2>
+            <div class="status-grid">
+                <div id="connection-status" class="status-item status-disconnected">Disconnected</div>
+                <div id="streaming-status" class="status-item status-disconnected">Not Streaming</div>
+                <div id="system-status" class="status-item status-disconnected">System Not Ready</div>
+            </div>
+            
+            <div class="controls">
+                <button id="connect-btn" class="btn-primary" onclick="connectRobot()">Connect</button>
+                <button id="disconnect-btn" class="btn-warning" onclick="disconnectRobot()">Disconnect</button>
+                <button id="start-stream-btn" class="btn-success" onclick="startStreaming()">Start Streaming</button>
+                <button id="stop-stream-btn" class="btn-warning" onclick="stopStreaming()">Stop Streaming</button>
+            </div>
+        </div>
+        
+        <!-- Motor Control -->
+        <div class="card">
+            <h2>Motor Control</h2>
+            <div class="controls">
+                <button class="btn-primary" onclick="sendCommand({cmd: 'status'})">Get Status</button>
+                <button class="btn-success" onclick="sendCommand({cmd: 'home'})">Home Motor</button>
+                <button class="btn-danger" onclick="sendCommand({cmd: 'stop'})">Emergency Stop</button>
+            </div>
+            
+            <div style="margin-top: 15px;">
+                <label>Move to angle:</label>
+                <input type="number" id="angle-input" min="0" max="150" value="45" step="1">
+                <button class="btn-primary" onclick="moveToAngle()">Move</button>
+            </div>
+        </div>
+        
+        <!-- Live Data -->
+        <div class="card">
+            <h2>Live Data</h2>
+            <div class="data-display">
+                <div>Current Angle: <span id="current-angle">0.0</span>°</div>
+                <div>Target Angle: <span id="target-angle">0.0</span>°</div>
+                <div>Weight: <span id="weight">0.000</span> kg</div>
+                <div>Force: <span id="force">0.000</span> N</div>
+                <div>Torque: <span id="torque">0.000</span> Nm</div>
+                <div>Motor Moving: <span id="motor-moving">false</span></div>
+                <div>Motor Homed: <span id="motor-homed">false</span></div>
+            </div>
+        </div>
+        
+        <!-- Activity Log -->
+        <div class="card">
+            <h2>Activity Log</h2>
+            <div id="log"></div>
+            <button onclick="clearLog()" class="btn-warning">Clear Log</button>
+        </div>
+    </div>
+
+    <script>
+        const socket = io();
+        
+        // Socket event handlers
+        socket.on('connect', function() {
+            addLog('Dashboard connected to server');
+        });
+        
+        socket.on('robot_connection', function(data) {
+            updateConnectionStatus(data.connected);
+            addLog(data.message);
+        });
+        
+        socket.on('command_response', function(data) {
+            if (data.success) {
+                addLog('Command completed: ' + JSON.stringify(data.data));
+            } else {
+                addLog('Command failed: ' + data.message, 'error');
+            }
+        });
+        
+        socket.on('live_data', function(data) {
+            updateLiveData(data);
+        });
+        
+        socket.on('streaming_status', function(data) {
+            updateStreamingStatus(data.streaming);
+        });
+        
+        // UI functions
+        function connectRobot() {
+            socket.emit('robot_connect');
+            addLog('Connecting to robot...');
+        }
+        
+        function disconnectRobot() {
+            socket.emit('robot_disconnect');
+            addLog('Disconnecting from robot...');
+        }
+        
+        function startStreaming() {
+            socket.emit('start_streaming');
+            addLog('Starting data streaming...');
+        }
+        
+        function stopStreaming() {
+            socket.emit('stop_streaming');
+            addLog('Stopping data streaming...');
+        }
+        
+        function sendCommand(cmd) {
+            socket.emit('robot_command', cmd);
+            addLog('Sending command: ' + JSON.stringify(cmd));
+        }
+        
+        function moveToAngle() {
+            const angle = parseFloat(document.getElementById('angle-input').value);
+            if (angle >= 0 && angle <= 150) {
+                sendCommand({cmd: 'move', angle: angle});
+            } else {
+                addLog('Invalid angle: must be between 0 and 150 degrees', 'error');
+            }
+        }
+        
+        function updateConnectionStatus(connected) {
+            const statusEl = document.getElementById('connection-status');
+            if (connected) {
+                statusEl.textContent = 'Connected';
+                statusEl.className = 'status-item status-connected';
+            } else {
+                statusEl.textContent = 'Disconnected';
+                statusEl.className = 'status-item status-disconnected';
+            }
+        }
+        
+        function updateStreamingStatus(streaming) {
+            const statusEl = document.getElementById('streaming-status');
+            if (streaming) {
+                statusEl.textContent = 'Streaming';
+                statusEl.className = 'status-item status-connected';
+            } else {
+                statusEl.textContent = 'Not Streaming';
+                statusEl.className = 'status-item status-disconnected';
+            }
+        }
+        
+        function updateLiveData(data) {
+            document.getElementById('current-angle').textContent = data.current_angle.toFixed(1);
+            document.getElementById('target-angle').textContent = data.target_angle.toFixed(1);
+            document.getElementById('weight').textContent = data.weight_kg.toFixed(3);
+            document.getElementById('force').textContent = data.force_n.toFixed(3);
+            document.getElementById('torque').textContent = data.torque_nm.toFixed(3);
+            document.getElementById('motor-moving').textContent = data.motor_moving;
+            document.getElementById('motor-homed').textContent = data.motor_homed;
+            
+            // Update system status
+            const systemEl = document.getElementById('system-status');
+            if (data.system_ready) {
+                systemEl.textContent = 'System Ready';
+                systemEl.className = 'status-item status-connected';
+            }
+        }
+        
+        function addLog(message, type = 'info') {
+            const log = document.getElementById('log');
+            const timestamp = new Date().toLocaleTimeString();
+            const logClass = type === 'error' ? ' style="color: red;"' : '';
+            log.innerHTML += `<div${logClass}>[${timestamp}] ${message}</div>`;
+            log.scrollTop = log.scrollHeight;
+        }
+        
+        function clearLog() {
+            document.getElementById('log').innerHTML = '';
+        }
+        
+        // Initialize
+        setTimeout(() => {
+            addLog('Dashboard ready');
+        }, 100);
+    </script>
+</body>
+</html>

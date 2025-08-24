@@ -57,6 +57,10 @@ extern SemaphoreHandle_t g_state_mutex;
 extern QueueHandle_t g_motor_command_queue;
 extern EventGroupHandle_t g_event_group;
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 // Function prototypes
 esp_err_t shared_state_init(void);
 void update_motor_state(float angle, bool homed, bool moving);
@@ -66,5 +70,9 @@ bool is_system_ready(void);
 bool is_system_ready_for_movement(void);
 void set_error(const char* error_msg);
 void clear_error(void);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

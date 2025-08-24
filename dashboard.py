@@ -240,19 +240,91 @@ class DashboardServer:
     def connect_visa_instrument(self):
         """Connect to VISA instrument for current measurement"""
         try:
-            rm = pyvisa.ResourceManager()
-            instruments = rm.list_resources()
-            
-            if not instruments:
+            # Read optional VISA settings from config
+            visa_cfg = self.config.get('visa', {}) if hasattr(self, 'config') else {}
+            backend = visa_cfg.get('backend')  # e.g. '@py' for pyvisa-py, or None for default
+            explicit_resource = visa_cfg.get('resource')  # e.g. 'USB0::...::INSTR' or 'TCPIP0::...::INSTR'
+            allow_serial = bool(visa_cfg.get('allow_serial', False))
+
+            # Prefer explicit backend if provided
+            rm = pyvisa.ResourceManager(backend) if backend else pyvisa.ResourceManager()
+
+            # Helper to open and validate a candidate resource
+            def try_open(resource_name: str):
+                try:
+                    inst = rm.open_resource(
+                        resource_name,
+                        read_termination='\n',
+                        write_termination='\n',
+                        timeout=3000,
+                    )
+                    # Some backends need chunk size for USBTMC
+                    try:
+                        inst.chunk_size = 1024
+                    except Exception:
+                        pass
+                    idn = inst.query("*IDN?").strip()
+                    self.logger.info(f"VISA candidate {resource_name} -> {idn}")
+                    # Prefer Rigol DP8xx, but accept any that answers *IDN?
+                    if 'RIGOL' in idn.upper():
+                        return inst
+                    # If a generic instrument and user did not constrain, accept first working
+                    return inst
+                except Exception as e:
+                    self.logger.debug(f"Failed VISA resource {resource_name}: {e}")
+                    try:
+                        # Ensure it's closed if partially opened
+                        inst.close()  # type: ignore[name-defined]
+                    except Exception:
+                        pass
+                    return None
+
+            # If user specified a resource, try that only
+            if explicit_resource:
+                inst = try_open(explicit_resource)
+                if inst:
+                    self.visa_instrument = inst
+                    self.logger.info(f"Connected to VISA instrument at {explicit_resource}")
+                    return
+                else:
+                    raise Exception(f"Failed to open configured VISA resource {explicit_resource}")
+
+            # Otherwise, enumerate and pick a sensible default (USB/TCPIP first)
+            resources = list(rm.list_resources())
+            if not resources:
                 self.logger.warning("No VISA instruments found - current measurement disabled")
                 self.visa_instrument = None
                 return
-                
-            visa_address = instruments[0]
-            self.visa_instrument = rm.open_resource(visa_address)
-            idn = self.visa_instrument.query("*IDN?")
-            self.logger.info(f"Connected to VISA instrument: {idn.strip()}")
-            
+
+            # Exclude ESP32 serial port to avoid double-opening it via VISA
+            esp32_port = self.serial_config.get('esp32_port')
+
+            usb_tcpip = [r for r in resources if r.upper().startswith(('USB', 'TCPIP'))]
+            serial_rs232 = [r for r in resources if r.upper().startswith('ASRL')]
+
+            # Optionally include serial resources, but never the ESP32 port
+            if allow_serial and serial_rs232:
+                if esp32_port:
+                    serial_rs232 = [r for r in serial_rs232 if esp32_port not in r]
+            else:
+                serial_rs232 = []
+
+            # Build candidate list with preferred interfaces first
+            candidates = usb_tcpip + serial_rs232
+            if not candidates:
+                # Fallback to any, but still try to skip ESP32 port string if present
+                candidates = [r for r in resources if not (esp32_port and esp32_port in r)]
+
+            for res in candidates:
+                inst = try_open(res)
+                if inst:
+                    self.visa_instrument = inst
+                    self.logger.info(f"Connected to VISA instrument: {res}")
+                    return
+
+            # If we reach here, all attempts failed
+            raise Exception("No working VISA instrument could be opened (check permissions, backend, and resource)")
+
         except Exception as e:
             self.logger.error(f"Failed to connect VISA instrument: {e}")
             self.visa_instrument = None

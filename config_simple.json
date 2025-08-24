@@ -1,0 +1,22 @@
+{
+  "serial_config": {
+    "esp32_port": "/dev/ttyUSB0",
+    "esp32_baudrate": 115200
+  },
+  "test_parameters": {
+    "arm_lengths_mm": [250, 300, 350],
+    "angles": [0, 15, 30, 45, 60, 75, 90, 105, 120, 135, 150],
+    "trials_per_angle": 3,
+    "hold_time_seconds": 5,
+    "gearbox_type": "T",
+    "default_max_speed": 1000,
+    "default_acceleration": 500
+  },
+  "output": {
+    "base_directory": "test_results_simple"
+  },
+  "dashboard": {
+    "host": "0.0.0.0",
+    "port": 5000
+  }
+}

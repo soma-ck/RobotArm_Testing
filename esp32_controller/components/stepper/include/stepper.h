@@ -19,7 +19,8 @@ typedef enum {
 typedef enum {
     HOMING_APPROACH,
     HOMING_BACKOFF,
-    HOMING_SLOW_APPROACH
+    HOMING_SLOW_APPROACH,
+    HOMING_IDLE
 } homing_phase_t;
 
 typedef struct {

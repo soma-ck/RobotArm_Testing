@@ -128,7 +128,7 @@ esp_err_t stepper_home(stepper_t *stepper) {
     }
     
     stepper->state = STEPPER_HOMING;
-    stepper->current_speed = 0.0;  // Start from zero for smooth acceleration
+    stepper->current_speed = 200.0;  // Start at medium speed
     stepper->homed_flag = false;
     
     // Reset homing state for fresh start
@@ -165,6 +165,9 @@ bool stepper_is_at_limit(stepper_t *stepper) {
     // Simple debouncing - only update state if reading is stable for 1ms
     if (current_reading != stepper->limit_state) {
         if (current_time - stepper->last_limit_check_us > 1000) { // 1ms debounce
+            ESP_LOGI(TAG, "Limit switch state change: %s -> %s", 
+                     stepper->limit_state ? "PRESSED" : "released",
+                     current_reading ? "PRESSED" : "released");
             stepper->limit_state = current_reading;
             stepper->last_limit_check_us = current_time;
         }
@@ -187,26 +190,15 @@ void stepper_run(stepper_t *stepper) {
     }
     
     if (stepper->state == STEPPER_HOMING) {
-        // Calculate actual dt from last update (in seconds) for smooth acceleration
-        if (stepper->last_update_time_us == 0) stepper->last_update_time_us = current_time;
-        float dt = (current_time - stepper->last_update_time_us) / 1000000.0f;
-        if (dt > 0.010f) dt = 0.010f;  // Clamp dt
-        stepper->last_update_time_us = current_time;
-        
         if (stepper->homing_phase == HOMING_APPROACH) {
-            // Smooth acceleration to approach speed
-            float target_speed = 400.0;  // Target approach speed
-            if (stepper->current_speed < target_speed) {
-                stepper->current_speed += stepper->acceleration * dt;
-                if (stepper->current_speed > target_speed) stepper->current_speed = target_speed;
-            }
-            
+            // Fast approach to limit switch
+            stepper->current_speed = 400.0;  // Fast homing speed
             if (stepper_is_at_limit(stepper)) {
                 // Hit the limit, start backing off
                 stepper->homing_phase = HOMING_BACKOFF;
                 stepper->backoff_target = stepper->current_position - 100;  // Back off 100 steps (negative)
                 
-                // Change direction for backoff (negative direction)
+                // Change direction for backoff (negative direction away from limit)
                 int direction = -1;
                 if (direction != stepper->last_direction) {
                     gpio_set_level(stepper->dir_pin, 0);
@@ -214,21 +206,17 @@ void stepper_run(stepper_t *stepper) {
                     stepper->last_direction = direction;
                 }
                 
-                ESP_LOGI(TAG, "Hit limit, backing off...");
+                ESP_LOGI(TAG, "Hit limit, backing off to position %ld", stepper->backoff_target);
             }
         } else if (stepper->homing_phase == HOMING_BACKOFF) {
-            // Smooth acceleration to backoff speed
-            float target_speed = 200.0;  // Target backoff speed
-            if (stepper->current_speed < target_speed) {
-                stepper->current_speed += stepper->acceleration * dt;
-                if (stepper->current_speed > target_speed) stepper->current_speed = target_speed;
-            }
+            // Back away from limit switch
+            stepper->current_speed = 200.0;  // Medium speed for backoff
             if (stepper->current_position <= stepper->backoff_target) {
                 // Finished backing off, start slow approach
                 stepper->homing_phase = HOMING_SLOW_APPROACH;
-                stepper->current_speed = 0.0;  // Start slow approach from zero for smoothness
+                stepper->current_speed = 50.0;  // Slow final approach
                 
-                // Change direction back for slow approach (positive direction)
+                // Change direction back for slow approach (positive direction towards limit)
                 int direction = 1;
                 if (direction != stepper->last_direction) {
                     gpio_set_level(stepper->dir_pin, 1);
@@ -241,14 +229,25 @@ void stepper_run(stepper_t *stepper) {
         } else if (stepper->homing_phase == HOMING_SLOW_APPROACH) {
             // Slow final approach
             stepper->current_speed = 50.0;
-            if (stepper_is_at_limit(stepper)) {
-                // Final homing complete
+            bool limit_hit = stepper_is_at_limit(stepper);
+            
+            // Log every 50 steps to avoid flooding
+            static int log_counter = 0;
+            if (++log_counter >= 50) {
+                ESP_LOGI(TAG, "Slow approach: position=%ld, limit=%s", 
+                         stepper->current_position, limit_hit ? "HIT" : "clear");
+                log_counter = 0;
+            }
+            
+            if (limit_hit) {
+                // Final homing complete - STOP immediately
                 stepper->current_position = 0;
                 stepper->target_position = 0;
                 stepper->state = STEPPER_IDLE;
                 stepper->current_speed = 0.0;
                 stepper->homed_flag = true;
-                ESP_LOGI(TAG, "Precision homing complete");
+                stepper->homing_phase = HOMING_IDLE; // Reset phase
+                ESP_LOGI(TAG, "Precision homing complete - STOPPED");
                 return;
             }
         }

@@ -67,8 +67,8 @@ void data_acquisition_task(void *pvParameters) {
             ready = hx711_is_ready(&s_load_cell);
             if (ready) {
                 // Get weight reading using median-of-3 samples for stability
-                // Match Arduino scaling: (-1) * (scale.get_units(5) / 1000.0)
-                float weight_kg_instant = (-1.0f) * (hx711_get_units(&s_load_cell, 3) / 1000.0f);
+                // Remove sign inversion to fix inverted torque data
+                float weight_kg_instant = (hx711_get_units(&s_load_cell, 3) / 1000.0f);
                 if (s_hx711_mutex) xSemaphoreGive(s_hx711_mutex);
 
                 // Apply EMA smoothing
