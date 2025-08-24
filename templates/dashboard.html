@@ -416,7 +416,7 @@
             isConnected = connected;
             const indicator = document.getElementById('connection-indicator');
             const text = document.getElementById('connection-text');
-            const buttons = document.querySelectorAll('.btn:not(#connect-btn):not(#disconnect-btn):not(#clear-log-btn)');
+            const buttons = document.querySelectorAll('.btn:not(#connect-btn):not(#disconnect-btn):not(#clear-log-btn):not(#move-btn)');
             
             if (connected) {
                 indicator.className = 'status-indicator connected';
@@ -424,12 +424,20 @@
                 document.getElementById('connect-btn').disabled = true;
                 document.getElementById('disconnect-btn').disabled = false;
                 buttons.forEach(btn => btn.disabled = false);
+                
+                // Move button and angle input controlled separately by homing status
+                updateMoveControls();
             } else {
                 indicator.className = 'status-indicator disconnected';
                 text.textContent = 'Disconnected';
                 document.getElementById('connect-btn').disabled = false;
                 document.getElementById('disconnect-btn').disabled = true;
                 buttons.forEach(btn => btn.disabled = true);
+                
+                // Disable move controls when disconnected
+                document.getElementById('angle-input').disabled = true;
+                document.getElementById('move-btn').disabled = true;
+                
                 isStreaming = false;
                 updateStreamingButtons();
             }
@@ -438,6 +446,30 @@
         function updateStreamingButtons() {
             document.getElementById('start-log-btn').disabled = !isConnected || isStreaming;
             document.getElementById('stop-log-btn').disabled = !isConnected || !isStreaming;
+        }
+
+        function updateMoveControls() {
+            // Enable move controls only if connected and motor is homed
+            const motorHomed = document.getElementById('homed-state').textContent === 'Yes';
+            const angleInput = document.getElementById('angle-input');
+            const moveBtn = document.getElementById('move-btn');
+            
+            if (isConnected && motorHomed) {
+                angleInput.disabled = false;
+                moveBtn.disabled = false;
+                angleInput.title = "Target angle in degrees (0-150°) - Motor is homed";
+                moveBtn.title = "Move motor to specified angle position";
+            } else {
+                angleInput.disabled = true;
+                moveBtn.disabled = true;
+                if (!isConnected) {
+                    angleInput.title = "Connect to ESP32 first";
+                    moveBtn.title = "Connect to ESP32 first";
+                } else {
+                    angleInput.title = "Home the motor first before moving";
+                    moveBtn.title = "Home the motor first before moving";
+                }
+            }
         }
 
         function updateSystemStatus(data) {
@@ -452,7 +484,16 @@
                 
                 const motorState = d.motor_moving ? 'Moving' : 'Stopped';
                 document.getElementById('motor-state').textContent = motorState;
-                document.getElementById('homed-state').textContent = d.motor_homed ? 'Yes' : 'No';
+                
+                // Update homed state and check if it changed
+                const previousHomed = document.getElementById('homed-state').textContent === 'Yes';
+                const currentHomed = d.motor_homed;
+                document.getElementById('homed-state').textContent = currentHomed ? 'Yes' : 'No';
+                
+                // Update move controls if homing state changed
+                if (previousHomed !== currentHomed) {
+                    updateMoveControls();
+                }
             }
         }
 

@@ -150,11 +150,11 @@ void setup() {
   xTaskCreatePinnedToCore(
     motorControlTask,
     "MotorControl",
-    4096,
+    8192, // Increase stack size for motor control
     NULL,
-    2, // Higher priority for real-time motor control
+    3, // Highest priority on Core 1 for real-time motor control
     &motorTaskHandle,
-    0  // Pin to Core 0 for real-time performance
+    1  // Pin to Core 1 (avoid Core 0 WiFi conflicts)
   );
   
   xTaskCreatePinnedToCore(
@@ -162,7 +162,7 @@ void setup() {
     "SensorData",
     4096,
     NULL,
-    1, // Lower priority for sensor reading
+    2, // Medium priority for sensor reading
     &sensorTaskHandle,
     1  // Pin to Core 1
   );
@@ -172,7 +172,7 @@ void setup() {
     "SerialComm",
     4096,
     NULL,
-    1, // Same priority as sensor task
+    1, // Lower priority for serial communication
     &serialTaskHandle,
     1  // Pin to Core 1
   );
@@ -206,8 +206,12 @@ void motorControlTask(void *pvParameters) {
         moveToAngle(cmd.value);
       }
       else if (cmd.type == "stop") {
-        motor.stop();
+        // Emergency stop - immediate halt
+        motor.stop(); // Stop the motor immediately
+        motor.setCurrentPosition(motor.currentPosition()); // Lock current position to prevent drift
         systemState.motorMoving = false;
+        systemState.targetAngle = motor.currentPosition() / STEPS_PER_DEGREE; // Update target to current
+        Serial.println("[MOTOR] EMERGENCY STOP - Motor halted at position " + String(motor.currentPosition()));
       }
       else if (cmd.type == "set_speed") {
         motor.setMaxSpeed(cmd.value);
@@ -219,25 +223,26 @@ void motorControlTask(void *pvParameters) {
       }
     }
     
-    // Update motor and system state
-    if (motor.isRunning()) {
-      motor.run();
-      systemState.motorMoving = true;
-      
-      // Update current angle
-      systemState.currentAngle = motor.currentPosition() / STEPS_PER_DEGREE;
-    } else {
-      systemState.motorMoving = false;
-      
-      // Check if we reached target
-      if (abs(systemState.currentAngle - systemState.targetAngle) > 1.0) {
-        // Update current position
-        systemState.currentAngle = motor.currentPosition() / STEPS_PER_DEGREE;
-      }
-    }
+    // Always run the motor (AccelStepper handles acceleration/deceleration automatically)
+    motor.run();
     
-    // Small delay for other tasks
-    vTaskDelay(pdMS_TO_TICKS(10));
+    // Update motor and system state
+    static bool wasRunning = false;
+    bool motorRunning = motor.isRunning();
+    systemState.motorMoving = motorRunning;
+    
+    // Always update current angle from motor position for accuracy
+    systemState.currentAngle = (float)motor.currentPosition() / STEPS_PER_DEGREE;
+    
+    // Check if movement just completed (reduce logging spam)
+    if (wasRunning && !motorRunning) {
+      Serial.println("[MOTOR] Movement completed at angle " + String(systemState.currentAngle) + "°");
+    }
+    wasRunning = motorRunning;
+    
+    // Core 0 is dedicated to motor control - run fast like original
+    // Use minimal delay that still allows watchdog timer to be fed
+    vTaskDelay(1); // Minimal yield - approximately 1000Hz
   }
 }
 
@@ -487,25 +492,57 @@ void sendError(String error) {
 }
 
 void homeMotor() {
-  Serial.println("[MOTOR] Starting homing sequence");
+  Serial.println("[MOTOR] Starting precision 3-phase homing sequence");
   
-  // Move towards limit switch at constant speed
-  motor.setSpeed(400); // Positive for direction towards limit
+  systemState.motorHomed = false;
+  
+  // Phase 1: Fast approach to limit switch
+  Serial.println("[MOTOR] Phase 1: Fast approach to limit switch");
+  motor.setSpeed(400); // Fast approach speed
   
   while (digitalRead(LIMIT_SWITCH_PIN) == HIGH) {
     motor.runSpeed();
     vTaskDelay(pdMS_TO_TICKS(1)); // Small delay for other tasks
   }
   
+  motor.setSpeed(0); // Stop immediately
+  Serial.println("[MOTOR] Phase 1 complete: Limit switch triggered");
+  vTaskDelay(pdMS_TO_TICKS(100)); // Brief pause
+  
+  // Phase 2: Back off from limit switch
+  Serial.println("[MOTOR] Phase 2: Backing off 100 steps");
+  motor.setSpeed(-200); // Negative speed = reverse direction, slower speed
+  
+  int backoffSteps = 0;
+  while (backoffSteps < 100) {
+    motor.runSpeed();
+    backoffSteps++;
+    vTaskDelay(pdMS_TO_TICKS(5)); // 5ms per step = 200 steps/sec
+  }
+  
   motor.setSpeed(0);
-  motor.setCurrentPosition(0);
+  Serial.println("[MOTOR] Phase 2 complete: Backed off from limit");
+  vTaskDelay(pdMS_TO_TICKS(200)); // Pause before precision approach
+  
+  // Phase 3: Slow precision approach to limit switch
+  Serial.println("[MOTOR] Phase 3: Precision approach to limit switch");
+  motor.setSpeed(50); // Very slow for precision
+  
+  while (digitalRead(LIMIT_SWITCH_PIN) == HIGH) {
+    motor.runSpeed();
+    vTaskDelay(pdMS_TO_TICKS(2)); // Small delay for precision
+  }
+  
+  // Precision homing complete - stop immediately
+  motor.setSpeed(0);
+  motor.setCurrentPosition(0); // Set current position as zero/home
   
   systemState.motorHomed = true;
   systemState.currentAngle = 0.0;
   systemState.targetAngle = 0.0;
   
-  Serial.println("[MOTOR] Homing complete");
-  sendResponse("Homing complete");
+  Serial.println("[MOTOR] Precision homing complete - motor at home position");
+  sendResponse("Precision homing complete");
 }
 
 void moveToAngle(float targetAngle) {
@@ -519,12 +556,21 @@ void moveToAngle(float targetAngle) {
     return;
   }
   
+  // Calculate relative movement in steps like original implementation
+  float currentAngle = (float)motor.currentPosition() / STEPS_PER_DEGREE;
+  float relativeAngle = targetAngle - currentAngle;
+  long relativeSteps = lround(relativeAngle * STEPS_PER_DEGREE);
+  long distanceSteps = abs(relativeSteps);
+  
   systemState.targetAngle = targetAngle;
-  long targetSteps = targetAngle * STEPS_PER_DEGREE;
   
-  motor.moveTo(targetSteps);
+  // Use AccelStepper's move() for relative movement like original
+  motor.move(relativeSteps);
   
-  Serial.println("[MOTOR] Moving to angle: " + String(targetAngle) + "° (" + String(targetSteps) + " steps)");
+  // Calculate estimated move time for logging
+  float estimatedTime = (float)distanceSteps / (systemState.maxSpeed * 0.7); // Rough estimate accounting for acceleration
+  
+  Serial.println("[MOTOR] Moving to angle: " + String(targetAngle) + "° (" + String(relativeSteps) + " steps)");
 }
 
 void setupWiFi() {
