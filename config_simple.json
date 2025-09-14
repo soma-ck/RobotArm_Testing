@@ -7,7 +7,7 @@
     "arm_lengths_mm": [250, 300, 350],
     "angles": [0, 15, 30, 45, 60, 75, 90, 105, 120, 135, 150],
     "trials_per_angle": 3,
-    "hold_time_seconds": 5,
+    "test_timeout_seconds": 15.0,
     "gearbox_type": "T",
     "default_max_speed": 1000,
     "default_acceleration": 500

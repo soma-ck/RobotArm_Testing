@@ -66,7 +66,7 @@ class SimpleRobotTester:
                     'arm_lengths_mm': [250, 300, 350],
                     'angles': list(range(0, 151, 15)),  # 0, 15, 30, ..., 150
                     'trials_per_angle': 3,
-                    'hold_time_seconds': 5,
+                    'test_timeout_seconds': 15.0,  # Timeout for data collection (motor will trip when max torque reached)
                     'gearbox_type': 'T'
                 },
                 'output': {
@@ -278,19 +278,21 @@ class SimpleRobotTester:
         for angle in self.test_params['angles']:
             self.logger.info(f"Testing angle: {angle}°")
             
+            # Home motor before each angle test for consistent starting position
+            self.logger.info("  Homing motor before test...")
+            home_response = self.robot.home_motor()
+            if not home_response.success:
+                self.logger.error(f"Failed to home motor before angle {angle}°: {home_response.error}")
+                self.stats['tests_failed'] += 1
+                continue
+            time.sleep(2)  # Allow motor to settle after homing
+            
             if not self.test_angle(angle, arm_dir):
                 self.logger.error(f"Failed testing angle {angle}°")
                 self.stats['tests_failed'] += 1
                 continue
             
             self.stats['angles_tested'] += 1
-            
-            # Return home between angles
-            home_response = self.robot.home_motor()
-            if not home_response.success:
-                self.logger.warning(f"Failed to return home after angle {angle}°")
-            else:
-                time.sleep(1)  # Brief pause
         
         return True
     
@@ -307,7 +309,7 @@ class SimpleRobotTester:
         return True
     
     def test_single_trial(self, target_angle: float, trial: int, output_dir: Path) -> bool:
-        """Execute a single test trial"""
+        """Execute a single test trial with timeout and peak value capture"""
         
         # Generate test ID
         self.current_test_id = f"{self.test_params['gearbox_type']}_{self.current_arm_length}_{self.current_max_speed}_{self.current_max_acceleration}_{target_angle}_{trial}"
@@ -329,12 +331,28 @@ class SimpleRobotTester:
                 self.logger.error(f"Failed to move to angle {target_angle}°: {move_response.error}")
                 return False
             
-            # Wait for movement to complete and collect data
-            self.wait_for_movement_complete(target_angle)
+            # Use timeout-based data collection instead of waiting for completion
+            timeout_seconds = self.test_params.get('test_timeout_seconds', 15.0)  # Default 15s timeout
+            self.logger.info(f"    Collecting data for {timeout_seconds}s (motor will trip when max torque reached)")
             
-            # Hold at angle and collect data
-            self.logger.info(f"    Holding at {target_angle}° for {self.test_params['hold_time_seconds']}s")
-            time.sleep(self.test_params['hold_time_seconds'])
+            # Collect data for the timeout period
+            start_time = time.time()
+            last_status_time = start_time
+            
+            while time.time() - start_time < timeout_seconds:
+                # Check robot status periodically (every 0.5s)
+                if time.time() - last_status_time >= 0.5:
+                    status = self.robot.get_status()
+                    if status.success and status.data:
+                        current_angle = status.data.get('current_angle', 0.0)
+                        motor_moving = status.data.get('motor_moving', False)
+                        self.logger.debug(f"    Status: angle={current_angle:.1f}°, moving={motor_moving}")
+                    last_status_time = time.time()
+                
+                time.sleep(0.1)  # Small sleep to avoid overwhelming the system
+            
+            self.logger.info(f"    Data collection timeout reached after {timeout_seconds}s")
+            self.logger.info("    Test likely tripped - motor stopped when max torque reached")
             
             # Stop data logging
             stop_response = self.robot.stop_data_logging()
@@ -343,9 +361,14 @@ class SimpleRobotTester:
             
             self.test_running = False
             
-            # Save data to CSV
+            # Wait for user input before continuing (power supply may need restart)
+            self.logger.info("    Please check/restart power supply if needed")
+            input("    Press ENTER to continue to next test...")
+            self.logger.info("    Continuing...")
+            
+            # Save data to CSV (will capture peak values)
             csv_file = output_dir / f"angle_{target_angle}_trial_{trial}.csv"
-            self.save_trial_data(csv_file)
+            self.save_trial_data_with_peaks(csv_file, target_angle)
             
             self.stats['tests_completed'] += 1
             self.logger.info(f"    Trial completed: {len(self.test_data)} data points")
@@ -417,6 +440,95 @@ class SimpleRobotTester:
                 writer.writerow(row)
         
         self.logger.info(f"    Saved {len(self.test_data)} data points to {csv_file}")
+    
+    def save_trial_data_with_peaks(self, csv_file: Path, target_angle: float):
+        """Save trial data to CSV file with peak value analysis"""
+        if not self.test_data:
+            self.logger.warning("No data to save")
+            return
+        
+        # Find peak values from the collected data
+        peak_torque = 0.0
+        peak_force = 0.0
+        peak_current = 0.0
+        peak_weight = 0.0
+        max_angle_reached = 0.0
+        
+        for data_point in self.test_data:
+            torque = data_point.get('torque_nm', 0.0)
+            force = data_point.get('force_n', 0.0)
+            current = data_point.get('current_amps', 0.0)
+            weight = data_point.get('weight_kg', 0.0)
+            angle = data_point.get('current_angle', 0.0)
+            
+            if torque > peak_torque:
+                peak_torque = torque
+            if force > peak_force:
+                peak_force = force
+            if current > peak_current:
+                peak_current = current
+            if weight > peak_weight:
+                peak_weight = weight
+            if abs(angle) > abs(max_angle_reached):
+                max_angle_reached = angle
+        
+        self.logger.info(f"    Peak values - Torque: {peak_torque:.3f} Nm, Force: {peak_force:.2f} N, Current: {peak_current:.3f} A")
+        self.logger.info(f"    Max angle reached: {max_angle_reached:.1f}° (target: {target_angle}°)")
+        
+        # Standard CSV headers
+        headers = [
+            'timestamp', 'test_id', 'gearbox', 'arm_length_mm', 
+            'max_speed', 'max_acceleration', 'target_angle', 'current_angle',
+            'weight_kg', 'force_n', 'torque_nm', 'current_amps', 'motor_moving', 'motor_homed'
+        ]
+        
+        # Save full data
+        with open(csv_file, 'w', newline='') as f:
+            writer = csv.writer(f)
+            writer.writerow(headers)
+            
+            for data_point in self.test_data:
+                row = [
+                    data_point.get('timestamp', ''),
+                    data_point.get('test_id', ''),
+                    data_point.get('gearbox', ''),
+                    data_point.get('arm_length_mm', 0),
+                    data_point.get('max_speed', 0),
+                    data_point.get('max_acceleration', 0),
+                    data_point.get('target_angle', 0.0),
+                    data_point.get('current_angle', 0.0),
+                    data_point.get('weight_kg', 0.0),
+                    data_point.get('force_n', 0.0),
+                    data_point.get('torque_nm', 0.0),
+                    data_point.get('current_amps', 0.0),
+                    data_point.get('motor_moving', False),
+                    data_point.get('motor_homed', False)
+                ]
+                writer.writerow(row)
+        
+        # Save peak summary
+        summary_file = csv_file.parent / f"PEAKS_{csv_file.name}"
+        with open(summary_file, 'w', newline='') as f:
+            writer = csv.writer(f)
+            writer.writerow([
+                'test_id', 'gearbox', 'arm_length_mm', 'target_angle', 'max_angle_reached',
+                'peak_torque_nm', 'peak_force_n', 'peak_current_a', 'peak_weight_kg', 'data_points'
+            ])
+            writer.writerow([
+                self.current_test_id,
+                self.test_params['gearbox_type'],
+                self.current_arm_length,
+                target_angle,
+                max_angle_reached,
+                peak_torque,
+                peak_force,
+                peak_current,
+                peak_weight,
+                len(self.test_data)
+            ])
+        
+        self.logger.info(f"    Saved {len(self.test_data)} data points to {csv_file}")
+        self.logger.info(f"    Saved peak summary to {summary_file}")
     
     def run_single_angle_test(self, angle: float, trials: int = 3):
         """Run a quick test of a single angle (for debugging)"""

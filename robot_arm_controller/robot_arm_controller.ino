@@ -240,9 +240,9 @@ void motorControlTask(void *pvParameters) {
     }
     wasRunning = motorRunning;
     
-    // Core 0 is dedicated to motor control - run fast like original
-    // Use minimal delay that still allows watchdog timer to be fed
-    vTaskDelay(1); // Minimal yield - approximately 1000Hz
+    // Core 1 motor control with highest priority - balance speed and communication
+    // Need tiny delay to allow serial task to process logs
+    vTaskDelay(pdMS_TO_TICKS(1)); // 1ms = 1000Hz - fast but allows logging
   }
 }
 

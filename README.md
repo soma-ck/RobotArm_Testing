@@ -1,17 +1,17 @@
 # Robot Arm Test Automation System
 
-A **modernized** automated testing system for robot arm configurations using ESP-IDF dual-core architecture with industry-standard 2025 testing practices.
+A **modernized** automated testing system for robot arm torque testing using ESP-IDF dual-core architecture with AccelStepper precision motor control and timeout-based peak value capture.
 
 ## 🚀 Features
 
 - **Automated Multi-Angle Testing**: 0° to 150° in configurable steps with multiple trials
-- **Dual-Core ESP32**: Real-time motor control on Core 0, data acquisition on Core 1
-- **Modern Serial Protocol v2**: Command-response correlation, priority messaging, error recovery
-- **Robust Communication**: Thread-safe operations with automatic retry and exponential backoff
-- **Professional Testing Framework**: pytest-embedded with comprehensive fixtures and parametrization
-- **Synchronized Data Collection**: Current measurement + torque data with precise timestamps
-- **Flexible Configuration**: YAML-based test parameters and hardware settings
-- **Professional Data Output**: Organized CSV files with complete test metadata
+- **Smart Timeout Testing**: Automatically captures peak values when motor trips at max torque
+- **Dual-Core ESP32**: Real-time AccelStepper control on Core 1, data acquisition + WiFi on Core 0  
+- **3-Phase Precision Homing**: Fast approach → backoff → slow precision sequence
+- **Peak Value Analysis**: Captures maximum torque, force, current during each test
+- **Simple JSON Communication**: Streamlined protocol with automatic retry and error recovery
+- **Power Supply Integration**: Rigol current measurement with restart prompts
+- **Professional Data Output**: Full CSV data + peak summary files with complete metadata
 
 ## 📁 Project Structure
 
@@ -28,14 +28,13 @@ robot_arm_test_2/
 │   │   ├── hx711/                 # Load cell driver
 │   │   └── stepper/               # Stepper motor driver
 │   └── CMakeLists.txt             # Build configuration
-├── test_automation.py             # Main automation script
-├── robust_serial.py               # Modern serial communication module
-├── run_tests.py                   # Multi-mode test runner
-├── test_robust_serial.py          # Serial protocol testing
-├── tests/                         # pytest test suite
-│   ├── conftest.py                # Test fixtures and configuration
-│   ├── test_serial_communication.py  # Serial protocol tests
-│   └── test_motor_control.py      # Motor control tests
+├── test_automation_simple.py      # Main automation script (timeout-based)
+├── simple_serial.py               # JSON serial communication module  
+├── robot_arm_controller/          # Arduino-style controller (single file)
+│   └── robot_arm_controller.ino   # AccelStepper + 3-phase homing implementation
+├── dashboard_simple.py            # Web dashboard for manual control
+├── templates/                     # Web interface templates  
+│   └── dashboard_simple.html      # Motor control interface
 ├── config.yaml                    # Test configuration
 ├── pytest.ini                     # pytest configuration
 ├── requirements.txt               # Python dependencies (includes pytest-embedded)
@@ -46,262 +45,238 @@ robot_arm_test_2/
 ## 🔧 Hardware Setup
 
 ### ESP32 Connections
-- **Motor**: STEP=GPIO14, DIR=GPIO12, LIMIT=GPIO27
+- **Motor**: STEP=GPIO14, DIR=GPIO12, LIMIT=GPIO27  
 - **Load Cell**: DT=GPIO26, SCK=GPIO25
 - **Serial**: UART0 (USB) at 115200 baud
-- **Power**: 5V for motor driver, 3.3V for load cell
+- **Power**: 36V for motor driver via Rigol power supply
 
-### Motor Specifications
+### Motor Specifications  
 - Stepper motor: 800 steps/revolution
-- Gearbox: 18:1 reduction ratio
-- Resolution: 40 steps per degree
+- Gearbox: 18:1 reduction ratio  
+- Resolution: 40 steps per degree (14,400 steps/revolution total)
+- AccelStepper: Smooth acceleration/deceleration profiles
 
 ## 🚀 Quick Start
 
-### 1. ESP32 Firmware
+### 1. Arduino IDE Setup  
 
 ```bash
-# Install ESP-IDF (if not already installed)
-git clone https://github.com/espressif/esp-idf.git
-cd esp-idf && ./install.sh && . ./export.sh
+# Install Arduino IDE and ESP32 board support
+# Add ESP32 boards: https://dl.espressif.com/dl/package_esp32_index.json
 
-# Build and flash firmware
-cd esp32_controller
-idf.py build
-idf.py -p /dev/ttyUSB0 flash monitor
+# Install AccelStepper library
+# Tools → Manage Libraries → Search "AccelStepper" → Install
+
+# Upload firmware
+# File → Open → robot_arm_controller/robot_arm_controller.ino
+# Tools → Board → ESP32 Dev Module  
+# Tools → Port → /dev/ttyUSB0
+# Upload
 ```
 
 ### 2. Python Environment
 
-```bash
-# Install dependencies (includes pytest-embedded for ESP32 testing)
+```bash  
+# Install dependencies
 pip install -r requirements.txt
 
-# Verify installation
-python robust_serial.py --port /dev/ttyUSB0 --command STATUS
+# Verify connection
+python simple_serial.py  # Interactive test mode
 ```
 
-### 3. 🔒 SAFETY TESTING (REQUIRED FIRST!)
-
-**⚠️ CRITICAL: Follow this sequence EXACTLY before running automation!**
+### 3. Web Dashboard (Manual Control)
 
 ```bash
-# Step 1: Test communication only (no movement)
-python esp32_debug.py --test
+# Start web dashboard for manual testing
+python dashboard_simple.py
 
-# Step 2: Progressive safety validation (10 tests)
-python safety_test.py
-
-# Step 3: Single ultra-safe automation test
-python run_safe_test.py
-
-# Step 4: Only after ALL above tests pass
-python test_automation.py
+# Open browser to http://localhost:5000
+# Test homing and individual movements before automation
 ```
 
-**📖 Read `SAFETY_TESTING.md` for complete safety procedures**
-
-### 4. Modern Testing Framework (Recommended)
+### 4. Automated Testing
 
 ```bash
-# Quick connectivity test
-python run_tests.py quick
+# Single angle test (recommended first)
+python test_automation_simple.py --single-angle 30 --trials 1
 
-# Compare old vs new serial implementation
-python run_tests.py compare
+# Full test suite (all angles, multiple trials)  
+python test_automation_simple.py
 
-# Serial communication tests only
-python run_tests.py serial -v
-
-# Motor control tests only
-python run_tests.py motor -v
-
-# Complete test suite
-python run_tests.py full -v
+# Custom configuration
+python test_automation_simple.py --config my_config.yaml
 ```
 
-### 5. Legacy Testing (Still Available)
-
-```bash
-# Configure hardware settings in config.yaml
-# Edit esp32_port and visa_resource as needed
-
-# Run original automation script
-python test_automation.py
-```
 
 ## ⚙️ Configuration
 
-Edit `config.yaml` to customize test parameters:
+Edit `config_simple.json` to customize test parameters:
 
-```yaml
-test_parameters:
-  angle_start: 0          # Start angle in degrees
-  angle_end: 150          # End angle in degrees  
-  angle_step: 15          # Step size in degrees
-  trials_per_angle: 3     # Number of trials per angle
-  arm_lengths: [100]      # Arm lengths in mm to test
-  gearbox_type: "B"       # Gearbox type (B/T)
+```json
+{
+  "test_parameters": {
+    "arm_lengths_mm": [250, 300, 350],
+    "angles": [0, 15, 30, 45, 60, 75, 90, 105, 120, 135, 150],
+    "trials_per_angle": 3,
+    "test_timeout_seconds": 15.0,
+    "gearbox_type": "T",
+    "default_max_speed": 1000,
+    "default_acceleration": 500
+  }
+}
 ```
 
 ## 📊 Test Workflow
 
 1. **System Initialization**
-   - Connect to ESP32 and VISA instrument
-   - Home motor to limit switch
-   - Verify all systems ready
+   - Connect to ESP32 and Rigol power supply
+   - Initialize system with arm length, speed, acceleration
+   - Home motor with 3-phase precision sequence
 
-2. **Automated Testing**
-   - Move to each angle (0°, 15°, 30°, ..., 150°)
-   - Run 3 trials per angle
-   - Collect synchronized current and torque data
-   - Return home between tests
+2. **Timeout-Based Testing**  
+   - Home motor before each test for consistency
+   - Move toward target angle while collecting data
+   - **Timeout after 15 seconds** (motor trips when max torque reached)
+   - Prompt user to check/restart power supply before continuing
 
-3. **Data Output**
-   - CSV files: `test_results/100mm/angle_45_trial_1.csv`
-   - Columns: Timestamp, Test_ID, Current_A, Torque_Nm, etc.
-   - Complete test metadata in file headers
+3. **Peak Value Analysis**
+   - Analyze collected data for maximum torque, force, current
+   - Save both full data CSV and peak summary CSV
+   - Log actual angle reached vs target angle
 
-## 🔌 Serial Protocol v2 (Modernized)
+4. **Data Output**
+   - Full data: `test_results_simple/250mm/angle_45_trial_1.csv`
+   - Peak summary: `test_results_simple/250mm/PEAKS_angle_45_trial_1.csv`
+   - Organized by arm length with complete test metadata
 
-The ESP32 supports both legacy and modern protocol formats:
+## 🔌 Simple JSON Protocol
 
-### Protocol v2 (With Sequence Tracking)
-```
-1234:INIT:B,100,1000,500    # SEQ:COMMAND format
-1235:HOME                   # With sequence tracking
-1236:MOVE:45               # Enables response correlation
-```
+The system uses straightforward JSON communication:
 
-### Legacy Protocol v1 (Backward Compatible)
-```
-INIT:B,100,1000,500     # Initialize: gearbox, arm_mm, speed, acceleration
-HOME                    # Return to limit switch
-MOVE:45                 # Move to 45 degrees
-START_LOG              # Begin data transmission
-STOP_LOG               # End data transmission
-STATUS                 # Get system state
-STOP                   # Emergency stop (priority)
+### Commands
+```json
+{"command": "INIT", "gearbox": "T", "arm_mm": 250, "speed": 1000, "acceleration": 500}
+{"command": "HOME"}  
+{"command": "MOVE", "angle": 45}
+{"command": "START_LOG"}
+{"command": "STOP_LOG"}
+{"command": "STATUS"}
+{"command": "STOP"}  // Emergency stop
 ```
 
-### Response Format
-```
-1234:0:OK:INITIALIZED   # SEQ:TYPE:PAYLOAD (v2)
-OK:INITIALIZED          # Direct response (v1)
+### Responses
+```json
+{"success": true, "message": "INITIALIZED"}
+{"success": false, "error": "Motor not homed"}
 ```
 
-### Message Types
-- `0`: Command Response (High Priority)
-- `1`: Data Stream (Low Priority) 
-- `2`: Status Update (Normal Priority)
-- `3`: Error Message (Critical Priority)
+### Data Stream  
+```json
+{
+  "type": "data",
+  "timestamp": "2025-01-15T10:30:15.123Z",
+  "current_angle": 42.5,
+  "weight_kg": 2.3,
+  "force_n": 22.6,
+  "torque_nm": 5.65,
+  "motor_moving": true,
+  "motor_homed": true
+}
+```
 
 ## 📈 Data Format
 
-Each CSV file contains:
-- **Metadata**: Test ID, date, configuration parameters
-- **Data Columns**: Timestamp, angles, current, weight, force, torque
-- **Synchronized**: Current measurement and ESP32 data aligned by timestamp
-
-## 🔒 Safety Testing Features
-
-### Progressive Validation System
-- **10-stage safety tests** - Each builds on the previous
-- **No movement initially** - Starts with communication only
-- **User confirmations** - Approve each major step
-- **Emergency stops** - Ctrl+C sends immediate STOP command
-
-### Ultra-Safe Parameters
-- **Speed**: 200 steps/sec (vs normal 1000) for initial tests
-- **Movement**: Starts with 5° test, then 30° safe position
-- **Duration**: 10 seconds (vs normal 60) for first automation test
-- **Monitoring**: Real-time logging and status display
-
-### Safety Scripts
-- `safety_test.py` - Progressive 10-stage validation
-- `esp32_debug.py` - Interactive communication testing
-- `run_safe_test.py` - Single ultra-safe automation test
-- `test_config_safe.yaml` - Conservative test parameters
-
-**⚠️ NEVER skip safety testing - it prevents hardware damage!**
-
-## 🛠️ Development (2025 Standards)
-
-- **ESP-IDF**: Use latest stable version (5.0+)
-- **Python**: Requires 3.10+ for modern testing framework
-- **Dependencies**: pytest-embedded, RobustSerial, PyVISA, PyYAML
-- **Testing**: pytest with hardware-in-the-loop fixtures
-- **Hardware**: ESP32-DevKitC or compatible
-- **IDE**: VS Code with ESP-IDF extension recommended
-
-### Testing Workflow
-```bash
-# Direct pytest usage
-pytest -m "serial" -v                    # Serial tests only
-pytest -m "motor and not slow" -v        # Quick motor tests
-pytest tests/test_serial_communication.py # Specific test file
-
-# Test runner convenience
-python run_tests.py quick                 # Basic connectivity
-python run_tests.py compare               # Old vs new comparison
+### Full Data CSV
+```csv
+timestamp,test_id,gearbox,arm_length_mm,max_speed,max_acceleration,target_angle,current_angle,weight_kg,force_n,torque_nm,current_amps,motor_moving,motor_homed
+2025-01-15T10:30:15.123Z,T_250_1000_500_45_1,T,250,1000,500,45.0,42.5,2.3,22.6,5.65,3.2,true,true
 ```
+
+### Peak Summary CSV
+```csv
+test_id,gearbox,arm_length_mm,target_angle,max_angle_reached,peak_torque_nm,peak_force_n,peak_current_a,peak_weight_kg,data_points
+T_250_1000_500_45_1,T,250,45.0,42.5,8.73,35.2,4.1,3.6,147
+```
+
+## 🛡️ Safety Features
+
+### Built-in Protections
+- **3-Phase Homing**: Prevents crashing into limit switch
+- **Emergency Stop**: Immediate motor halt via dashboard or JSON command
+- **Timeout Protection**: Automatic stop when motor trips at max torque
+- **User Confirmation**: Manual restart prompt after each test timeout
+- **Precision Motor Control**: AccelStepper smooth acceleration prevents mechanical shock
+
+### Testing Best Practices
+1. **Start with Dashboard**: Test homing and small movements manually
+2. **Single Angle First**: Use `--single-angle 30` before full automation
+3. **Monitor Power Supply**: Watch for current spikes during tests  
+4. **Emergency Stop Ready**: Keep dashboard open for instant STOP button access
+
+## 🛠️ Development Stack
+
+- **Arduino IDE**: ESP32 with AccelStepper library
+- **Python**: 3.8+ with Flask, PyVISA, PyYAML
+- **Hardware**: ESP32-DevKitC, stepper motor with 18:1 gearbox
+- **Power**: Rigol power supply for current measurement
+- **Communication**: Simple JSON over serial (115200 baud)
 
 ## 🔧 Troubleshooting
 
 ### Communication Issues
-1. **ESP32 Not Detected**: Check USB cable and drivers
-2. **Serial Timeouts**: Use `python run_tests.py compare` to test old vs new protocols
-3. **Protocol Errors**: Check `robust_serial.py` logs for detailed error messages
-4. **Connection Drops**: RobustSerial automatically retries with exponential backoff
+1. **ESP32 Not Detected**: Check USB cable and drivers (`ls /dev/ttyUSB*`)
+2. **Serial Timeouts**: Try `python simple_serial.py` for interactive testing
+3. **JSON Errors**: Check ESP32 serial monitor for parse errors
+4. **Connection Drops**: Restart both ESP32 and Python script
 
-### Hardware Issues
-5. **Motor Not Moving**: Verify power supply and pin connections
-6. **Current Measurement**: Ensure VISA instrument is connected and drivers installed
-7. **Data Sync Issues**: Check system timestamps and sampling rates
+### Hardware Issues  
+5. **Motor Not Moving**: Check 36V power supply, verify STEP/DIR pin connections
+6. **Homing Issues**: Ensure limit switch is wired correctly (LOW when pressed)
+7. **Current Measurement**: Verify Rigol power supply USB connection and drivers
+8. **AccelStepper Problems**: Check library installation in Arduino IDE
 
 ### Testing Issues
-8. **Test Failures**: Run `python run_tests.py quick` for basic connectivity
-9. **pytest Errors**: Ensure Python 3.10+ and `pip install -r requirements.txt`
-10. **Hardware Tests**: Use `-m "not hardware"` to skip hardware-dependent tests
+9. **Automation Fails**: Start with single angle test first
+10. **Power Supply Trips**: Reduce speed/acceleration in config, check current limits
+11. **Data Collection**: Ensure both ESP32 logs and power supply measurements are working
 
 ### Debug Tools
 ```bash
-# Test serial communication directly
-python robust_serial.py --port /dev/ttyUSB0 --command STATUS
+# Test communication
+python simple_serial.py
 
-# Compare protocols
-python run_tests.py compare
+# Manual control  
+python dashboard_simple.py
 
-# Detailed serial logging
-python test_robust_serial.py  # Full interactive test
+# Single test
+python test_automation_simple.py --single-angle 15 --trials 1
 ```
 
 ## 📝 Implementation Status
 
-### ✅ Completed (August 2025)
-- **ESP32 Serial Protocol v2**: Priority messaging, sequence tracking, error recovery
-- **RobustSerial Communication**: Thread-safe, retry logic, proper synchronization
-- **Modern Testing Framework**: pytest-embedded with comprehensive fixtures
-- **Error Handling**: Timeouts, exponential backoff, graceful recovery
-- **Backward Compatibility**: Legacy protocol v1 still supported
-- **Test Suite**: Serial communication, motor control, integration tests
-- **Multi-Mode Testing**: Quick/full/serial/motor test modes
+### ✅ Completed (January 2025)
+- **AccelStepper Motor Control**: Smooth acceleration/deceleration with 1000Hz precision 
+- **3-Phase Precision Homing**: Fast approach → backoff → slow precision sequence
+- **Dual-Core Architecture**: Core 1 motor control, Core 0 data/WiFi (ESP-IDF)
+- **Timeout-Based Testing**: Automatic peak capture when motor trips at max torque
+- **Simple JSON Protocol**: Streamlined communication with error handling  
+- **Web Dashboard**: Real-time manual control with emergency stop
+- **Peak Value Analysis**: Automatic capture of maximum torque, force, current
+- **Power Supply Integration**: Rigol current measurement with restart prompts
 
-### 🔄 In Progress
-- **Test Automation Migration**: Update test_automation.py to use RobustSerial
-- **Documentation Updates**: Complete API documentation
-
-### 🎯 Future Enhancements
-- **Network Protocols**: MQTT data streaming, REST API endpoints
-- **Web Dashboard**: Remote monitoring and control interface
-- **Multi-Device Support**: Coordinate multiple robot arms
+### 🎯 Current Focus  
+- Testing and validation of updated automation system
+- Performance optimization for high-speed motor movements
 
 ## 🔗 Key Files
 
-- **`robust_serial.py`**: Modern serial communication with error handling
-- **`run_tests.py`**: Multi-mode test runner for different scenarios
-- **`tests/`**: Comprehensive pytest suite with ESP32 fixtures
-- **`todos.md`**: Detailed implementation status and remaining tasks
-- **`CLAUDE.md`**: Development guidelines and architecture notes
+- **`robot_arm_controller/robot_arm_controller.ino`**: ESP32 firmware with AccelStepper
+- **`test_automation_simple.py`**: Timeout-based automation with peak analysis
+- **`simple_serial.py`**: JSON serial communication module
+- **`dashboard_simple.py`**: Web interface for manual control  
+- **`config_simple.json`**: Test parameters and hardware configuration
+- **`CLAUDE.md`**: Development guidelines and project architecture
 
-For detailed implementation notes and troubleshooting, see the updated documentation.
+---
+
+**Ready to test robot arm torque limits with precision motor control and automated peak detection!** 🤖⚡
