@@ -101,7 +101,7 @@ struct DataPacket {
 };
 
 // Configuration
-float loadCellCalibrationFactor = 106.0;
+float loadCellCalibrationFactor = 43.4;
 float armLengthM = 0.25; // Default arm length in meters
 bool dataLoggingActive = false;
 
