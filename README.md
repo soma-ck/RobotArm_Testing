@@ -1,282 +1,300 @@
-# Robot Arm Test Automation System
+# Robot Arm Test & Control Repository
 
-A **modernized** automated testing system for robot arm torque testing using ESP-IDF dual-core architecture with AccelStepper precision motor control and timeout-based peak value capture.
-
-## 🚀 Features
-
-- **Automated Multi-Angle Testing**: 0° to 150° in configurable steps with multiple trials
-- **Smart Timeout Testing**: Automatically captures peak values when motor trips at max torque
-- **Dual-Core ESP32**: Real-time AccelStepper control on Core 1, data acquisition + WiFi on Core 0  
-- **3-Phase Precision Homing**: Fast approach → backoff → slow precision sequence
-- **Peak Value Analysis**: Captures maximum torque, force, current during each test
-- **Simple JSON Communication**: Streamlined protocol with automatic retry and error recovery
-- **Power Supply Integration**: Rigol current measurement with restart prompts
-- **Professional Data Output**: Full CSV data + peak summary files with complete metadata
-
-## 📁 Project Structure
-
-```
-robot_arm_test_2/
-├── esp32_controller/              # ESP-IDF firmware project
-│   ├── main/                      # Main application code
-│   │   ├── main.c                 # Entry point & task initialization
-│   │   ├── motor_control.c        # Core 0: Stepper motor control
-│   │   ├── data_acquisition.c     # Core 1: Load cell data
-│   │   ├── serial_protocol.c      # Command interface
-│   │   └── shared_state.c         # Inter-core communication
-│   ├── components/                # Custom components
-│   │   ├── hx711/                 # Load cell driver
-│   │   └── stepper/               # Stepper motor driver
-│   └── CMakeLists.txt             # Build configuration
-├── test_automation_simple.py      # Main automation script (timeout-based)
-├── simple_serial.py               # JSON serial communication module  
-├── robot_arm_controller/          # Arduino-style controller (single file)
-│   └── robot_arm_controller.ino   # AccelStepper + 3-phase homing implementation
-├── dashboard_simple.py            # Web dashboard for manual control
-├── templates/                     # Web interface templates  
-│   └── dashboard_simple.html      # Motor control interface
-├── config.yaml                    # Test configuration
-├── pytest.ini                     # pytest configuration
-├── requirements.txt               # Python dependencies (includes pytest-embedded)
-├── todos.md                       # Updated implementation status
-└── CLAUDE.md                      # Development guidelines
-```
-
-## 🔧 Hardware Setup
-
-### ESP32 Connections
-- **Motor**: STEP=GPIO14, DIR=GPIO12, LIMIT=GPIO27  
-- **Load Cell**: DT=GPIO26, SCK=GPIO25
-- **Serial**: UART0 (USB) at 115200 baud
-- **Power**: 36V for motor driver via Rigol power supply
-
-### Motor Specifications  
-- Stepper motor: 800 steps/revolution
-- Gearbox: 18:1 reduction ratio  
-- Resolution: 40 steps per degree (14,400 steps/revolution total)
-- AccelStepper: Smooth acceleration/deceleration profiles
-
-## 🚀 Quick Start
-
-### 1. Arduino IDE Setup  
-
-```bash
-# Install Arduino IDE and ESP32 board support
-# Add ESP32 boards: https://dl.espressif.com/dl/package_esp32_index.json
-
-# Install AccelStepper library
-# Tools → Manage Libraries → Search "AccelStepper" → Install
-
-# Upload firmware
-# File → Open → robot_arm_controller/robot_arm_controller.ino
-# Tools → Board → ESP32 Dev Module  
-# Tools → Port → /dev/ttyUSB0
-# Upload
-```
-
-### 2. Python Environment
-
-```bash  
-# Install dependencies
-pip install -r requirements.txt
-
-# Verify connection
-python simple_serial.py  # Interactive test mode
-```
-
-### 3. Web Dashboard (Manual Control)
-
-```bash
-# Start web dashboard for manual testing
-python dashboard_simple.py
-
-# Open browser to http://localhost:5000
-# Test homing and individual movements before automation
-```
-
-### 4. Automated Testing
-
-```bash
-# Single angle test (recommended first)
-python test_automation_simple.py --single-angle 30 --trials 1
-
-# Full test suite (all angles, multiple trials)  
-python test_automation_simple.py
-
-# Custom configuration
-python test_automation_simple.py --config my_config.yaml
-```
-
-
-## ⚙️ Configuration
-
-Edit `config_simple.json` to customize test parameters:
-
-```json
-{
-  "test_parameters": {
-    "arm_lengths_mm": [250, 300, 350],
-    "angles": [0, 15, 30, 45, 60, 75, 90, 105, 120, 135, 150],
-    "trials_per_angle": 3,
-    "test_timeout_seconds": 15.0,
-    "gearbox_type": "T",
-    "default_max_speed": 1000,
-    "default_acceleration": 500
-  }
-}
-```
-
-## 📊 Test Workflow
-
-1. **System Initialization**
-   - Connect to ESP32 and Rigol power supply
-   - Initialize system with arm length, speed, acceleration
-   - Home motor with 3-phase precision sequence
-
-2. **Timeout-Based Testing**  
-   - Home motor before each test for consistency
-   - Move toward target angle while collecting data
-   - **Timeout after 15 seconds** (motor trips when max torque reached)
-   - Prompt user to check/restart power supply before continuing
-
-3. **Peak Value Analysis**
-   - Analyze collected data for maximum torque, force, current
-   - Save both full data CSV and peak summary CSV
-   - Log actual angle reached vs target angle
-
-4. **Data Output**
-   - Full data: `test_results_simple/250mm/angle_45_trial_1.csv`
-   - Peak summary: `test_results_simple/250mm/PEAKS_angle_45_trial_1.csv`
-   - Organized by arm length with complete test metadata
-
-## 🔌 Simple JSON Protocol
-
-The system uses straightforward JSON communication:
-
-### Commands
-```json
-{"command": "INIT", "gearbox": "T", "arm_mm": 250, "speed": 1000, "acceleration": 500}
-{"command": "HOME"}  
-{"command": "MOVE", "angle": 45}
-{"command": "START_LOG"}
-{"command": "STOP_LOG"}
-{"command": "STATUS"}
-{"command": "STOP"}  // Emergency stop
-```
-
-### Responses
-```json
-{"success": true, "message": "INITIALIZED"}
-{"success": false, "error": "Motor not homed"}
-```
-
-### Data Stream  
-```json
-{
-  "type": "data",
-  "timestamp": "2025-01-15T10:30:15.123Z",
-  "current_angle": 42.5,
-  "weight_kg": 2.3,
-  "force_n": 22.6,
-  "torque_nm": 5.65,
-  "motor_moving": true,
-  "motor_homed": true
-}
-```
-
-## 📈 Data Format
-
-### Full Data CSV
-```csv
-timestamp,test_id,gearbox,arm_length_mm,max_speed,max_acceleration,target_angle,current_angle,weight_kg,force_n,torque_nm,current_amps,motor_moving,motor_homed
-2025-01-15T10:30:15.123Z,T_250_1000_500_45_1,T,250,1000,500,45.0,42.5,2.3,22.6,5.65,3.2,true,true
-```
-
-### Peak Summary CSV
-```csv
-test_id,gearbox,arm_length_mm,target_angle,max_angle_reached,peak_torque_nm,peak_force_n,peak_current_a,peak_weight_kg,data_points
-T_250_1000_500_45_1,T,250,45.0,42.5,8.73,35.2,4.1,3.6,147
-```
-
-## 🛡️ Safety Features
-
-### Built-in Protections
-- **3-Phase Homing**: Prevents crashing into limit switch
-- **Emergency Stop**: Immediate motor halt via dashboard or JSON command
-- **Timeout Protection**: Automatic stop when motor trips at max torque
-- **User Confirmation**: Manual restart prompt after each test timeout
-- **Precision Motor Control**: AccelStepper smooth acceleration prevents mechanical shock
-
-### Testing Best Practices
-1. **Start with Dashboard**: Test homing and small movements manually
-2. **Single Angle First**: Use `--single-angle 30` before full automation
-3. **Monitor Power Supply**: Watch for current spikes during tests  
-4. **Emergency Stop Ready**: Keep dashboard open for instant STOP button access
-
-## 🛠️ Development Stack
-
-- **Arduino IDE**: ESP32 with AccelStepper library
-- **Python**: 3.8+ with Flask, PyVISA, PyYAML
-- **Hardware**: ESP32-DevKitC, stepper motor with 18:1 gearbox
-- **Power**: Rigol power supply for current measurement
-- **Communication**: Simple JSON over serial (115200 baud)
-
-## 🔧 Troubleshooting
-
-### Communication Issues
-1. **ESP32 Not Detected**: Check USB cable and drivers (`ls /dev/ttyUSB*`)
-2. **Serial Timeouts**: Try `python simple_serial.py` for interactive testing
-3. **JSON Errors**: Check ESP32 serial monitor for parse errors
-4. **Connection Drops**: Restart both ESP32 and Python script
-
-### Hardware Issues  
-5. **Motor Not Moving**: Check 36V power supply, verify STEP/DIR pin connections
-6. **Homing Issues**: Ensure limit switch is wired correctly (LOW when pressed)
-7. **Current Measurement**: Verify Rigol power supply USB connection and drivers
-8. **AccelStepper Problems**: Check library installation in Arduino IDE
-
-### Testing Issues
-9. **Automation Fails**: Start with single angle test first
-10. **Power Supply Trips**: Reduce speed/acceleration in config, check current limits
-11. **Data Collection**: Ensure both ESP32 logs and power supply measurements are working
-
-### Debug Tools
-```bash
-# Test communication
-python simple_serial.py
-
-# Manual control  
-python dashboard_simple.py
-
-# Single test
-python test_automation_simple.py --single-angle 15 --trials 1
-```
-
-## 📝 Implementation Status
-
-### ✅ Completed (January 2025)
-- **AccelStepper Motor Control**: Smooth acceleration/deceleration with 1000Hz precision 
-- **3-Phase Precision Homing**: Fast approach → backoff → slow precision sequence
-- **Dual-Core Architecture**: Core 1 motor control, Core 0 data/WiFi (ESP-IDF)
-- **Timeout-Based Testing**: Automatic peak capture when motor trips at max torque
-- **Simple JSON Protocol**: Streamlined communication with error handling  
-- **Web Dashboard**: Real-time manual control with emergency stop
-- **Peak Value Analysis**: Automatic capture of maximum torque, force, current
-- **Power Supply Integration**: Rigol current measurement with restart prompts
-
-### 🎯 Current Focus  
-- Testing and validation of updated automation system
-- Performance optimization for high-speed motor movements
-
-## 🔗 Key Files
-
-- **`robot_arm_controller/robot_arm_controller.ino`**: ESP32 firmware with AccelStepper
-- **`test_automation_simple.py`**: Timeout-based automation with peak analysis
-- **`simple_serial.py`**: JSON serial communication module
-- **`dashboard_simple.py`**: Web interface for manual control  
-- **`config_simple.json`**: Test parameters and hardware configuration
-- **`CLAUDE.md`**: Development guidelines and project architecture
+This repository contains all firmware, test automation software, and reference datasheets for a custom 6-DOF robot arm project. It spans from early single-motor hardware tests through multi-joint Xbox gamepad control to a full automated torque-testing system with a web dashboard.
 
 ---
 
-**Ready to test robot arm torque limits with precision motor control and automated peak detection!** 🤖⚡
+## Repository Structure
+
+```
+robot_arm_test_2/
+│
+├── Datasheets & CAD
+│   ├── 17HS4401S stepper motor datasheet.pdf   – NEMA 17 stepper datasheet
+│   ├── 23HS8430.pdf                             – NEMA 23 stepper datasheet
+│   ├── AS5600 12 bit magnetic encoder.PDF       – AS5600 encoder datasheet
+│   ├── Custom Servo.pdf                         – MKS SERVO57D servo datasheet
+│   ├── Encoder code.pdf                         – AS5600 encoder example code
+│   ├── TB6600-Stepper-Motor-Driver.pdf          – TB6600 driver datasheet
+│   ├── esp32-wroom-32e_esp32-wroom-32ue_datasheet.pdf – ESP32-WROOM-32E datasheet
+│   └── Main Arm Final Assembly.step             – Full robot arm 3D CAD model
+│
+├── Arduino Sketches (ESP32 Firmware)
+│   ├── Xbox_connection_test/                    – Bluetooth gamepad pairing test
+│   ├── MKS_test_cont_rotation/                  – MKS driver PWM spinning test
+│   ├── Nema_17_mks_test/                        – NEMA 17 Motor A basic rotation
+│   ├── Nema_17_B_mks_test/                      – NEMA 17 Motor B basic rotation
+│   ├── Nema_17_Combined_mks_test/               – Dual NEMA 17 differential serial control
+│   ├── Nema_23_xbox_control_Slow/               – Single NEMA 23 Xbox control + J5/J6 sub-sketch
+│   ├── J2_J3_j4_combined_code/                  – 3-joint Xbox control (bank switching)
+│   ├── J2_J3_J4_combined_trigger/               – 3-joint Xbox control (triggers for J4)
+│   ├── J2_J3_J4_combined_trigger_J5_J6_v1/      – 5-joint Xbox control (differential wrist)
+│   └── j2_j3_j4_j5_j6_combined_isolated_joystick/ – 5-joint Xbox control (intent gating)
+│
+├── Automated Test Systems
+│   ├── robot_arm_auto_test/                     – Original ESP32+Arduino torque test system
+│   └── robot_arm_dashboard_tester/              – Modernized dashboard-based test system
+│
+├── SAFETY_TESTING.md                            – Progressive safety test procedure
+└── .gitignore
+```
+
+---
+
+## Datasheets & CAD
+
+Reference documents for all hardware components used in the robot arm:
+
+| File | Component |
+|------|-----------|
+| `17HS4401S stepper motor datasheet.pdf` | NEMA 17 stepper motor (J5/J6 wrist joints) |
+| `23HS8430.pdf` | NEMA 23 stepper motor (J2/J3 main arm joints) |
+| `AS5600 12 bit magnetic encoder.PDF` | AS5600 absolute magnetic encoder |
+| `Custom Servo.pdf` | MKS SERVO57D closed-loop servo driver |
+| `Encoder code.pdf` | AS5600 encoder Arduino example code |
+| `TB6600-Stepper-Motor-Driver.pdf` | TB6600 stepper motor driver |
+| `esp32-wroom-32e_esp32-wroom-32ue_datasheet.pdf` | ESP32-WROOM-32E microcontroller |
+| `Main Arm Final Assembly.step` | Full 6-DOF robot arm 3D model (STEP format) |
+
+---
+
+## Arduino Sketches (ESP32 Firmware)
+
+All sketches target **ESP32** and are organized from simplest hardware tests to full multi-joint control. They use the **Bluepad32** library for Bluetooth Xbox controller input and **AccelStepper** for smooth motor control.
+
+### Hardware Test Sketches
+
+#### `Xbox_connection_test/`
+Minimal Bluetooth connection test. Pairs with an Xbox One S controller and prints all axes, triggers, and buttons to serial. No motor control — purely for verifying gamepad connectivity.
+
+- **Input:** Xbox controller via Bluepad32
+- **Libraries:** Bluepad32
+
+#### `MKS_test_cont_rotation/`
+Simple continuous rotation test for an MKS motor driver using ESP32 LEDC PWM tone generation. Speed is adjusted via serial commands (`f`/`s` to increase/decrease, `r` to reverse, `0`/`1` to stop/start).
+
+- **Input:** Serial (115200 baud)
+- **Libraries:** None (raw LEDC PWM)
+
+#### `Nema_17_mks_test/`
+Basic fixed-pattern rotation test for a single NEMA 17 Motor A (STEP=16, DIR=17). Alternates direction every second with no external control.
+
+#### `Nema_17_B_mks_test/`
+Same as above but for Motor B (STEP=18, DIR=19).
+
+#### `Nema_17_Combined_mks_test/`
+Dual NEMA 17 motor test with serial command interface. Supports individual motor control, differential rotation, and twist mixing. Commands: `R <rpm>` (rotate), `T <rpm>` (twist), `M <rot> <tw>` (mixed differential).
+
+- **Input:** Serial commands (115200 baud)
+- **Motors:** Motor A (STEP=16, DIR=17), Motor B (STEP=18, DIR=19)
+
+### Single-Joint Xbox Control
+
+#### `Nema_23_xbox_control_Slow/`
+Single MKS SERVO57D motor controlled via Xbox left stick with smooth velocity ramping, deadzone handling, and auto stick-drift calibration.
+
+- **Input:** Xbox controller left stick X-axis
+- **Libraries:** Bluepad32, AccelStepper
+- **Max speed:** 360 deg/s, acceleration 1800 deg/s²
+
+Contains a subdirectory `Differential_J5_J6_xbox_code/` — Xbox-controlled differential wrist with two NEMA 17 motors for rotation and twist via left/right stick Y-axes.
+
+### Multi-Joint Xbox Control
+
+These sketches progressively add joints and input refinements:
+
+#### `J2_J3_j4_combined_code/`
+Controls J2, J3, and J4 with **bank switching** — Button B toggles between (J2+J3) and (J4) control modes. Left stick X controls J2 or J4, right stick X controls J3.
+
+- **J2:** NEMA stepper, 16:1 gear ratio, max 90 deg/s
+- **J3:** NEMA stepper, 18:1 gear ratio, max 90 deg/s
+- **J4:** MKS SERVO57D, max 720 deg/s
+- **Libraries:** Bluepad32, AccelStepper
+
+#### `J2_J3_J4_combined_trigger/`
+All three joints active simultaneously — no bank switching. Left stick X = J2, right stick X = J3, triggers (RT−LT) = J4. Smoother control for three joints at once.
+
+#### `J2_J3_J4_combined_trigger_J5_J6_v1/`
+Extends to **5 joints** by adding a differential wrist (J5A + J5B). Left/right stick Y-axes control wrist rotation and tool twist through differential mixing with configurable bevel (2:1) and pulley (2:1) gear ratios.
+
+- **J5 mixing:** Motor A = rotation + twist, Motor B = rotation − twist
+
+#### `j2_j3_j4_j5_j6_combined_isolated_joystick/`
+Most advanced multi-joint controller. Adds **axis-intent gating** — when pushing a stick diagonally, only the dominant axis registers (1.35x threshold ratio). Also features **auto-idle disable** after 20 seconds of inactivity to prevent accidental movement.
+
+---
+
+## Automated Test Systems
+
+### `robot_arm_auto_test/` — Original Torque Test System
+
+A modular Python framework for automated torque testing using a dual-controller setup (ESP32 master + Arduino Uno slave).
+
+**Architecture:**
+- **ESP32 Master** (`master.cpp`): HX711 load cell reading, I2C master, test orchestration
+- **Arduino Uno Slave** (`slave.cpp`): AccelStepper motor control, limit switch handling, I2C slave
+- Communication via I2C bus between the two boards
+
+**Python Modules (`src/`):**
+
+| Module | Purpose |
+|--------|---------|
+| `config/configuration_manager.py` | Gearbox selection (Type T: 15:1, Type B: 18:1), angle generation, parameter validation |
+| `file_system/file_manager.py` | CSV data organization by distance/test/trial, backup system |
+| `communication/serial_manager.py` | Threaded ESP32 serial communication, auto port detection, data validation |
+| `control/test_controller.py` | Test execution with 3-trial cycles, motor positioning, sensor data collection |
+| `data/data_manager.py` | Data storage with validation, CSV/JSON export, backup management |
+| `validation/sensor_validator.py` | Sensor range/consistency validation, quality scoring |
+
+**Test Data Structure:**
+```
+TorqueTests/
+├── Distance_10cm/
+│   ├── test_1.csv    (3 trials each)
+│   ├── test_2.csv
+│   └── ... test_10.csv
+├── Distance_20cm/
+└── Distance_30cm/
+```
+
+**CSV Headers:** Trial, Timestamp, Weight_kg, Force_N, Torque_Nm, Temperature_C, Angle_degrees, Test_number, Notes
+
+**Key Scripts:**
+- `configure_test.py` — Interactive CLI to set up test parameters
+- `demo_file_system.py` — File system functionality demo
+- `examples/` — Example scripts for serial communication, test control, and data management
+
+**Dependencies:** `pyserial`
+
+---
+
+### `robot_arm_dashboard_tester/` — Modernized Dashboard Test System
+
+The current production system. Replaces the dual-board architecture with a single ESP32 running FreeRTOS, a Flask web dashboard, and simplified JSON serial protocol.
+
+**Architecture:**
+- **Single ESP32** with FreeRTOS multitasking (motor on Core 1, sensors + serial on Core 0)
+- **Python backend** with Flask + Socket.IO for real-time web interface
+- **Rigol power supply** integration for current measurement via PyVISA
+- **JSON protocol** for all serial communication
+
+**ESP32 Firmware (`robot_arm_controller/robot_arm_controller.ino`):**
+- AccelStepper motor control at 1000 Hz tick rate
+- HX711 load cell reading at 5 Hz
+- 3-phase precision homing (fast approach → back-off → slow precision)
+- JSON command interface over USB serial (115200 baud)
+- WiFi + NTP for timestamps
+- Motor config: 800 steps/rev, 18:1 gearbox, 40 steps/degree
+
+**JSON Commands:**
+```json
+{"cmd":"status"}                                           // Get system status
+{"cmd":"home"}                                             // Home motor to limit switch
+{"cmd":"move","angle":45}                                  // Move to angle
+{"cmd":"start_log"}                                        // Start data streaming
+{"cmd":"stop_log"}                                         // Stop data streaming
+{"cmd":"stop"}                                             // Emergency stop
+{"cmd":"init","gearbox":"T","arm_mm":250,"speed":1000,"acceleration":500}  // Initialize
+```
+
+**Python Modules:**
+
+| File | Purpose |
+|------|---------|
+| `simple_serial.py` | JSON serial communication with ESP32 — connect, send commands, stream data |
+| `dashboard_simple.py` | Flask + Socket.IO web server for real-time monitoring and control |
+| `rigol_power_supply.py` | PyVISA controller for Rigol DP832/DP811 power supplies |
+| `test_automation_simple.py` | Automated test runner — multi-angle, multi-trial, peak value capture |
+| `build_and_flash.py` | Arduino CLI wrapper for automated firmware build and flash |
+| `calibrate_load_cell.py` | Interactive load cell calibration utility |
+| `safety_test.py` | Progressive safety test suite (10 tests, communication → movement → full cycle) |
+
+**Web Dashboard (`templates/dashboard_simple.html` + `static/dashboard.css`):**
+- Real-time angle, weight, force, and torque display
+- Motor controls (home, move to angle, emergency stop)
+- Connection status indicators
+- Activity log
+- IEEE blue professional styling
+
+**Configuration (`config.yaml` / `config_simple.json`):**
+- Test angles: 0–150° in configurable steps
+- Arm lengths: configurable (e.g., 100, 150, 200 mm)
+- Trials per angle: 3
+- Timeout-based testing: motor runs until it trips at max torque (default 15s)
+- Rigol power supply: channel, voltage (36V), current limit (4A)
+- Serial: /dev/ttyUSB0 at 115200 baud
+
+**Test Output:**
+```
+test_results/
+├── arm_250mm/
+│   ├── angle_0_trial_1.csv
+│   ├── angle_0_trial_1_peaks.csv
+│   └── ...
+├── arm_300mm/
+└── arm_350mm/
+```
+
+**Dependencies:** pyserial, pyvisa, pyvisa-py, pyusb, PyYAML, Flask, Flask-SocketIO, pytest
+
+---
+
+## Hardware Pin Assignments
+
+### Test System (robot_arm_dashboard_tester)
+| Pin | Function |
+|-----|----------|
+| GPIO14 | Motor STEP |
+| GPIO12 | Motor DIR |
+| GPIO27 | Limit Switch (INPUT_PULLUP) |
+| GPIO26 | HX711 DT (Load Cell) |
+| GPIO25 | HX711 SCK (Load Cell) |
+
+### Multi-Joint Xbox Control
+| Pin | J2 | J3 | J4 | J5A | J5B |
+|-----|----|----|----|-----|-----|
+| STEP | 27 | 33 | 23 | 16 | 18 |
+| DIR  | 26 | 32 | 22 | 17 | 19 |
+| ENA  | 25 | 13 | 14 | — | — |
+
+---
+
+## Getting Started
+
+### Xbox Controller Sketches
+1. Install [Arduino IDE](https://www.arduino.cc/en/software) with ESP32 board support
+2. Install libraries: **Bluepad32**, **AccelStepper**
+3. Flash the desired sketch to the ESP32
+4. Pair Xbox One S controller via Bluetooth
+
+### Automated Test System (Dashboard Tester)
+1. Flash the firmware:
+   ```bash
+   cd robot_arm_dashboard_tester
+   python build_and_flash.py
+   ```
+2. Install Python dependencies:
+   ```bash
+   pip install -r requirements.txt
+   ```
+3. Follow the safety testing procedure in `SAFETY_TESTING.md`
+4. Run the web dashboard:
+   ```bash
+   python dashboard_simple.py
+   ```
+5. Run automated tests:
+   ```bash
+   python test_automation_simple.py
+   ```
+
+---
+
+## Safety
+
+See [SAFETY_TESTING.md](SAFETY_TESTING.md) for the full progressive safety procedure. Always run the safety test suite (`safety_test.py`) before any automated testing session. Key points:
+
+- Start with communication-only tests (no movement)
+- Progress through small movements before full automation
+- Keep an emergency power disconnect ready at all times
+- Never leave tests running unattended
+- Monitor for overheating, unusual sounds, or unexpected motion
